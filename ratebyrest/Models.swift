@@ -197,6 +197,27 @@ struct DishRank: Identifiable, Hashable, Sendable {
     }
 }
 
+struct FriendProfile: Identifiable, Hashable, Sendable {
+    let userID: UUID
+    let username: String
+
+    var id: UUID { userID }
+}
+
+enum FriendLinkStatus: String, Sendable {
+    case pending
+    case accepted
+}
+
+struct FriendLink: Identifiable, Hashable, Sendable {
+    let id: UUID
+    let userID: UUID
+    let username: String
+    let status: FriendLinkStatus
+    /// True when the other person asked, and this account still has to accept.
+    let incoming: Bool
+}
+
 struct RestaurantStats: Sendable {
     var average: Double
     var count: Int
@@ -239,7 +260,11 @@ struct Favorite: Hashable, Sendable {
 }
 
 enum CountryCatalog {
-    static let all: [Country] = [
+    static let all: [Country] = unsorted.sorted {
+        $0.name.localizedStandardCompare($1.name) == .orderedAscending
+    }
+
+    private static let unsorted: [Country] = [
         make("HU", "Hungary", [
             ("Budapest", 47.4979, 19.0402),
             ("Debrecen", 47.5316, 21.6273),
@@ -391,7 +416,7 @@ enum CountryCatalog {
     ]
 
     static func country(code: String) -> Country {
-        all.first { $0.code == code } ?? all[0]
+        all.first { $0.code == code } ?? all.first { $0.code == "HU" } ?? all[0]
     }
 
     private static func make(_ code: String, _ name: String, _ rows: [(String, Double, Double)]) -> Country {

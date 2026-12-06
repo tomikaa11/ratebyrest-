@@ -198,3 +198,95 @@ create policy "favorite countries delete own" on public.favorite_countries
 create policy "favorite countries insert own" on public.favorite_countries
   for insert to authenticated
   with check (public.can_add_favorite_country(user_id));
+
+-- Friends. A request stays pending until the other person accepts.
+-- After that, both people are friends with each other.
+
+create table if not exists public.profiles (
+  user_id uuid primary key references auth.users (id) on delete cascade,
+  username text not null,
+  created_at timestamptz not null default now(),
+  constraint username_format check (username ~ '^[a-z0-9_]{3,20}$')
+);
+
+create unique index if not exists profiles_username_lower
+  on public.profiles (lower(username));
+
+create table if not exists public.friendships (
+  id uuid primary key default gen_random_uuid(),
+  requester_id uuid not null references auth.users (id) on delete cascade,
+  addressee_id uuid not null references auth.users (id) on delete cascade,
+  status text not null default 'pending' check (status in ('pending', 'accepted')),
+  created_at timestamptz not null default now(),
+  check (requester_id <> addressee_id),
+  unique (requester_id, addressee_id)
+);
+
+create unique index if not exists friendships_one_pair
+  on public.friendships (least(requester_id, addressee_id), greatest(requester_id, addressee_id));
+
+alter table public.profiles enable row level security;
+alter table public.friendships enable row level security;
+
+grant select, insert, update on public.profiles to authenticated;
+grant select, insert, update, delete on public.friendships to authenticated;
+
+drop policy if exists "profiles read related" on public.profiles;
+drop policy if exists "profiles insert own" on public.profiles;
+drop policy if exists "profiles update own" on public.profiles;
+create policy "profiles read related" on public.profiles
+  for select to authenticated
+  using (
+    user_id = auth.uid()
+    or exists (
+      select 1 from public.friendships f
+      where (f.requester_id = auth.uid() and f.addressee_id = profiles.user_id)
+         or (f.addressee_id = auth.uid() and f.requester_id = profiles.user_id)
+    )
+  );
+create policy "profiles insert own" on public.profiles
+  for insert to authenticated with check (auth.uid() = user_id);
+create policy "profiles update own" on public.profiles
+  for update to authenticated
+  using (auth.uid() = user_id) with check (auth.uid() = user_id);
+
+drop policy if exists "friendships read own" on public.friendships;
+drop policy if exists "friendships request" on public.friendships;
+drop policy if exists "friendships accept" on public.friendships;
+drop policy if exists "friendships delete own" on public.friendships;
+create policy "friendships read own" on public.friendships
+  for select to authenticated
+  using (auth.uid() = requester_id or auth.uid() = addressee_id);
+create policy "friendships request" on public.friendships
+  for insert to authenticated
+  with check (
+    auth.uid() = requester_id
+    and requester_id <> addressee_id
+    and status = 'pending'
+    and exists (select 1 from public.profiles p where p.user_id = requester_id)
+    and exists (select 1 from public.profiles p where p.user_id = addressee_id)
+  );
+create policy "friendships accept" on public.friendships
+  for update to authenticated
+  using (auth.uid() = addressee_id and status = 'pending')
+  with check (auth.uid() = addressee_id and status = 'accepted');
+create policy "friendships delete own" on public.friendships
+  for delete to authenticated
+  using (auth.uid() = requester_id or auth.uid() = addressee_id);
+
+create or replace function public.search_friend(handle text)
+returns table (user_id uuid, username text)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select p.user_id, p.username
+  from public.profiles p
+  where lower(p.username) = lower(btrim(handle))
+    and p.user_id is distinct from auth.uid()
+  limit 1;
+$$;
+
+revoke all on function public.search_friend(text) from public;
+grant execute on function public.search_friend(text) to authenticated;

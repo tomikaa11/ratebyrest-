@@ -15,6 +15,7 @@ struct ExploreView: View {
     @State private var nearbyDishes: [String: [DishRank]] = [:]
     @State private var loadingNearby = false
     @State private var selectedCategory: CuisineCategory = .all
+    @State private var decidePick: DecidePick?
 
     private var selectedCity: City? {
         let cities = model.country.cities
@@ -150,7 +151,9 @@ struct ExploreView: View {
                                 .foregroundStyle(Theme.muted)
                         } else {
                             ForEach(rankedNearby.prefix(4), id: \.id) { place in
-                                NavigationLink(value: place) {
+                                Button {
+                                    path.append(place)
+                                } label: {
                                     HomeRestaurantRow(
                                         place: place,
                                         stats: nearbyStats[place.placeKey]
@@ -223,7 +226,7 @@ struct ExploreView: View {
                 .background(Theme.background)
             }
             .navigationDestination(for: City.self) { city in
-                CityRestaurantsView(city: city)
+                CityRestaurantsView(city: city, path: $path)
             }
             .navigationDestination(for: RestaurantPlace.self) { place in
                 RestaurantDetailView(place: place)
@@ -251,6 +254,20 @@ struct ExploreView: View {
             .navigationDestination(for: DailyPick.self) { pick in
                 TodaysPickView(pick: pick)
             }
+            .sheet(item: $decidePick) { pick in
+                DecideResultSheet(
+                    pick: pick,
+                    onSelectPlace: { place in
+                        decidePick = nil
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                            path.append(place)
+                        }
+                    },
+                    onReroll: { rerollDecide() }
+                )
+                .presentationDetents([.fraction(0.68), .large])
+                .presentationDragIndicator(.visible)
+            }
             .alert("Home", isPresented: Binding(
                 get: { message != nil },
                 set: { if !$0 { message = nil } }
@@ -266,16 +283,36 @@ struct ExploreView: View {
         if nearby.isEmpty {
             await loadNearby()
         }
-        let pick = trendingPicks.first ?? rankedNearby.first.map {
-            MenuEstimate.pick(place: $0, dishes: nearbyDishes[$0.placeKey] ?? [], stats: nearbyStats[$0.placeKey])
-        }
-        guard let pick else {
+        guard !rankedNearby.isEmpty else {
             message = selectedCategory == .all
                 ? "Nothing nearby in this city right now."
                 : "Nothing in \(selectedCategory.rawValue) right now."
             return
         }
-        path.append(pick)
+        guard let pick = DecideDraw.pick(
+            from: rankedNearby,
+            dishes: nearbyDishes,
+            category: selectedCategory,
+            excluding: nil
+        ) else {
+            message = "Couldn't pick from the restaurants nearby."
+            return
+        }
+        decidePick = pick
+        DecideDraw.tap()
+    }
+
+    private func rerollDecide() {
+        guard !rankedNearby.isEmpty else { return }
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+            decidePick = DecideDraw.pick(
+                from: rankedNearby,
+                dishes: nearbyDishes,
+                category: selectedCategory,
+                excluding: decidePick
+            )
+        }
+        DecideDraw.tap()
     }
 
     private func loadNearby() async {
@@ -473,6 +510,7 @@ private struct FavoriteCard: View {
 struct CityRestaurantsView: View {
     @Environment(AppModel.self) private var model
     let city: City
+    @Binding var path: NavigationPath
 
     @State private var places: [RestaurantPlace] = []
     @State private var stats: [String: RestaurantStats] = [:]
@@ -480,8 +518,8 @@ struct CityRestaurantsView: View {
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var showAdd = false
-    @State private var decideTarget: RestaurantPlace?
-    @State private var cityPick: DailyPick?
+    @State private var decidePick: DecidePick?
+    @State private var didOpenDebugRestaurant = false
     @State private var locator = LocationHelper()
     @State private var query = ""
     @State private var selectedCategory: CuisineCategory = .all
@@ -540,7 +578,9 @@ struct CityRestaurantsView: View {
                             .foregroundStyle(Theme.muted)
                     } else {
                         ForEach(visiblePlaces) { item in
-                            NavigationLink(value: item.place) {
+                            Button {
+                                path.append(item.place)
+                            } label: {
                                 RestaurantCard(
                                     place: item.place,
                                     rank: item.rank,
@@ -568,37 +608,40 @@ struct CityRestaurantsView: View {
             }
             .refreshable { await load() }
 
-            if let best = visiblePlaces.first {
-                Button("Decide for me") {
-                    cityPick = MenuEstimate.pick(
-                        place: best.place,
-                        dishes: dishPreviews[best.place.placeKey] ?? [],
-                        stats: stats[best.place.placeKey]
-                    )
+            if !visiblePlaces.isEmpty {
+                Button {
+                    decideInCity()
+                } label: {
+                    Label("Decide for me", systemImage: "dice.fill")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .background(Theme.accent, in: Capsule())
+                        .foregroundStyle(.white)
                 }
-                    .font(.headline)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
-                    .background(Color.black, in: Capsule())
-                    .foregroundStyle(.white)
-                    .buttonStyle(.plain)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(Color.white)
+                .buttonStyle(.plain)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(Color.white)
             }
         }
         .background(Theme.background)
         .navigationTitle(city.name)
         .navigationBarTitleDisplayMode(.inline)
-        .navigationDestination(for: RestaurantPlace.self) { place in
-            RestaurantDetailView(place: place)
-        }
         .task(id: "\(city.id)|\(selectedCategory.rawValue)") { await load() }
-        .navigationDestination(item: $decideTarget) { place in
-            RestaurantDetailView(place: place)
-        }
-        .navigationDestination(item: $cityPick) { pick in
-            TodaysPickView(pick: pick)
+        .sheet(item: $decidePick) { pick in
+            DecideResultSheet(
+                pick: pick,
+                onSelectPlace: { place in
+                    decidePick = nil
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                        path.append(place)
+                    }
+                },
+                onReroll: { rerollCityDecide() }
+            )
+            .presentationDetents([.fraction(0.68), .large])
+            .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showAdd) {
             AddRestaurantSheet(city: city, country: model.country) { place in
@@ -639,13 +682,40 @@ struct CityRestaurantsView: View {
         return (count * stats.average + priorWeight * priorAverage) / (count + priorWeight)
     }
 
+    private func decideInCity() {
+        let candidates = visiblePlaces.map(\.place)
+        guard let pick = DecideDraw.pick(
+            from: candidates,
+            dishes: dishPreviews,
+            category: selectedCategory,
+            excluding: nil
+        ) else { return }
+        decidePick = pick
+        DecideDraw.tap()
+    }
+
+    private func rerollCityDecide() {
+        let candidates = visiblePlaces.map(\.place)
+        guard !candidates.isEmpty else { return }
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+            decidePick = DecideDraw.pick(
+                from: candidates,
+                dishes: dishPreviews,
+                category: selectedCategory,
+                excluding: decidePick
+            )
+        }
+        DecideDraw.tap()
+    }
+
     private func openDebugRestaurant() {
         #if DEBUG
         guard ProcessInfo.processInfo.arguments.contains("--open-restaurant"),
-              decideTarget == nil,
+              !didOpenDebugRestaurant,
               let place = rankedPlaces.first?.place
         else { return }
-        decideTarget = place
+        didOpenDebugRestaurant = true
+        path.append(place)
         #endif
     }
 

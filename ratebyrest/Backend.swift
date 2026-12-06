@@ -367,6 +367,168 @@ enum Backend {
         }
     }
 
+    struct FriendSnapshot: Sendable {
+        var username: String?
+        var links: [FriendLink]
+    }
+
+    static func normalizedUsername(_ raw: String) -> String? {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard (3...20).contains(value.count) else { return nil }
+        let allowed = value.allSatisfy { character in
+            character.isASCII && (character.isLetter || character.isNumber || character == "_")
+        }
+        return allowed ? value : nil
+    }
+
+    static func fetchFriends() async throws -> FriendSnapshot {
+        guard let userID = await refreshSession()?.id else {
+            throw BackendError.notSignedIn
+        }
+        do {
+            let mine: [ProfileRow] = try await client
+                .from("profiles")
+                .select("user_id, username")
+                .eq("user_id", value: userID.uuidString)
+                .limit(1)
+                .execute()
+                .value
+            let rows: [FriendshipRow] = try await client
+                .from("friendships")
+                .select("id, requester_id, addressee_id, status")
+                .or("requester_id.eq.\(userID.uuidString),addressee_id.eq.\(userID.uuidString)")
+                .execute()
+                .value
+            let otherIDs = rows.map { $0.requesterID == userID ? $0.addresseeID : $0.requesterID }
+            var names: [UUID: String] = [:]
+            if !otherIDs.isEmpty {
+                let profiles: [ProfileRow] = try await client
+                    .from("profiles")
+                    .select("user_id, username")
+                    .in("user_id", values: otherIDs.map(\.uuidString))
+                    .execute()
+                    .value
+                for profile in profiles {
+                    names[profile.userID] = profile.username
+                }
+            }
+            let links = rows.compactMap { row -> FriendLink? in
+                guard let status = FriendLinkStatus(rawValue: row.status) else { return nil }
+                let otherID = row.requesterID == userID ? row.addresseeID : row.requesterID
+                return FriendLink(
+                    id: row.id,
+                    userID: otherID,
+                    username: names[otherID] ?? "friend",
+                    status: status,
+                    incoming: row.addresseeID == userID && status == .pending
+                )
+            }
+            .sorted { lhs, rhs in
+                if lhs.incoming != rhs.incoming { return lhs.incoming && !rhs.incoming }
+                if lhs.status != rhs.status { return lhs.status == .accepted }
+                return lhs.username.localizedStandardCompare(rhs.username) == .orderedAscending
+            }
+            return FriendSnapshot(username: mine.first?.username, links: links)
+        } catch {
+            throw map(error)
+        }
+    }
+
+    static func saveUsername(_ raw: String) async throws -> String {
+        guard let userID = await refreshSession()?.id else {
+            throw BackendError.notSignedIn
+        }
+        guard let username = normalizedUsername(raw) else {
+            throw BackendError.message("Use 3–20 letters, numbers, or underscores.")
+        }
+        let payload = ProfileWrite(userID: userID, username: username)
+        do {
+            try await client
+                .from("profiles")
+                .upsert(payload, onConflict: "user_id", returning: .minimal)
+                .execute()
+            return username
+        } catch {
+            let text = String(describing: error).lowercased()
+            if text.contains("duplicate") || text.contains("23505") || text.contains("profiles_username") {
+                throw BackendError.message("That username is already taken.")
+            }
+            throw map(error)
+        }
+    }
+
+    static func searchFriend(username raw: String) async throws -> FriendProfile? {
+        guard await refreshSession()?.id != nil else {
+            throw BackendError.notSignedIn
+        }
+        guard let username = normalizedUsername(raw) else {
+            throw BackendError.message("Use 3–20 letters, numbers, or underscores.")
+        }
+        do {
+            let rows: [ProfileRow] = try await client
+                .rpc("search_friend", params: FriendSearch(handle: username))
+                .execute()
+                .value
+            guard let row = rows.first else { return nil }
+            return FriendProfile(userID: row.userID, username: row.username)
+        } catch {
+            throw map(error)
+        }
+    }
+
+    static func sendFriendRequest(to addresseeID: UUID) async throws {
+        guard let userID = await refreshSession()?.id else {
+            throw BackendError.notSignedIn
+        }
+        guard userID != addresseeID else {
+            throw BackendError.message("You can't add yourself.")
+        }
+        let payload = FriendshipInsert(requesterID: userID, addresseeID: addresseeID, status: "pending")
+        do {
+            try await client
+                .from("friendships")
+                .insert(payload, returning: .minimal)
+                .execute()
+        } catch {
+            let text = String(describing: error).lowercased()
+            if text.contains("duplicate") || text.contains("23505") || text.contains("friendships") {
+                throw BackendError.message("You already have a request with this person.")
+            }
+            throw map(error)
+        }
+    }
+
+    static func acceptFriend(_ id: UUID) async throws {
+        guard let userID = await refreshSession()?.id else {
+            throw BackendError.notSignedIn
+        }
+        do {
+            try await client
+                .from("friendships")
+                .update(FriendshipStatusWrite(status: "accepted"))
+                .eq("id", value: id.uuidString)
+                .eq("addressee_id", value: userID.uuidString)
+                .execute()
+        } catch {
+            throw map(error)
+        }
+    }
+
+    static func removeFriend(_ id: UUID) async throws {
+        guard await refreshSession()?.id != nil else {
+            throw BackendError.notSignedIn
+        }
+        do {
+            try await client
+                .from("friendships")
+                .delete(returning: .minimal)
+                .eq("id", value: id.uuidString)
+                .execute()
+        } catch {
+            throw map(error)
+        }
+    }
+
     static func report(restaurantID: UUID, dishID: UUID?, reason: String) async throws {
         guard let userID = await refreshSession()?.id else {
             throw BackendError.notSignedIn
@@ -622,6 +784,60 @@ private struct DishInsert: Encodable, Sendable {
         case userID = "user_id"
         case name
     }
+}
+
+private struct ProfileRow: Decodable, Sendable {
+    let userID: UUID
+    let username: String
+
+    enum CodingKeys: String, CodingKey {
+        case userID = "user_id"
+        case username
+    }
+}
+
+private struct ProfileWrite: Encodable, Sendable {
+    let userID: UUID
+    let username: String
+
+    enum CodingKeys: String, CodingKey {
+        case userID = "user_id"
+        case username
+    }
+}
+
+private struct FriendSearch: Encodable, Sendable {
+    let handle: String
+}
+
+private struct FriendshipRow: Decodable, Sendable {
+    let id: UUID
+    let requesterID: UUID
+    let addresseeID: UUID
+    let status: String
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case requesterID = "requester_id"
+        case addresseeID = "addressee_id"
+        case status
+    }
+}
+
+private struct FriendshipInsert: Encodable, Sendable {
+    let requesterID: UUID
+    let addresseeID: UUID
+    let status: String
+
+    enum CodingKeys: String, CodingKey {
+        case requesterID = "requester_id"
+        case addresseeID = "addressee_id"
+        case status
+    }
+}
+
+private struct FriendshipStatusWrite: Encodable, Sendable {
+    let status: String
 }
 
 private struct ReportInsert: Encodable, Sendable {

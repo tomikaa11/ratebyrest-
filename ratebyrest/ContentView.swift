@@ -9,6 +9,7 @@ struct ContentView: View {
     private static var initialTab: Int {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--globe") { return 1 }
+        if ProcessInfo.processInfo.arguments.contains("--account") { return 2 }
         #endif
         return 0
     }

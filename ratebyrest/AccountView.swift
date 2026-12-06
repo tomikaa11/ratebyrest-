@@ -2,72 +2,49 @@ import SwiftUI
 
 struct AccountView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.isPresented) private var isPresented
+
+    @State private var isSignUp = false
     @State private var email = ""
     @State private var password = ""
+    @State private var showPassword = false
     @State private var isWorking = false
     @State private var message: String?
     @State private var confirmDelete = false
 
     var body: some View {
-        Form {
-            if model.schema == .missing {
-                Section {
+        ScrollView {
+            VStack(spacing: 20) {
+                if model.schema == .missing {
                     SchemaBanner()
+                        .padding(.horizontal)
+                }
+
+                if model.isSignedIn {
+                    signedInContent
+                } else {
+                    signedOutContent
                 }
             }
-            if model.isSignedIn {
-                Section("Level") {
-                    Text(model.tier.title)
-                        .font(.headline)
-                        .foregroundStyle(Theme.accent)
-                    Text("Ratings: \(model.tier.ratingCount), good ones: \(model.tier.goodRatingCount)")
-                    Text("Favorite countries: \(model.tier.favoriteCountryCount)/\(model.tier.maxFavoriteCountries)")
-                    Text(model.tier.nextHint)
-                        .font(.footnote)
-                        .foregroundStyle(Theme.muted)
-                }
-                Section("Account") {
-                    Text(model.userEmail ?? "Signed in")
-                    if let favorite = model.favorite, !favorite.countries.isEmpty {
-                        Text("Favorite countries: \(favorite.countries.map(\.name).joined(separator: ", "))")
+            .padding(.vertical, 16)
+        }
+        .background(Theme.background)
+        .navigationTitle(model.isSignedIn ? "Profile" : "Account")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if isPresented {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(Theme.muted)
                     }
-                    if let place = model.favorite?.restaurant {
-                        Text("Favorite place: \(place.name), \(place.city)")
-                    }
-                    Button("Sign out") { Task { await signOut() } }
-                    Button("Delete account", role: .destructive) { confirmDelete = true }
-                }
-                Section("Your data") {
-                    Text("Your email, ratings, dishes, favorite countries, and favorite restaurant are stored in Supabase on your account. Your location is only used for directions and is not saved.")
-                        .font(.footnote)
-                        .foregroundStyle(Theme.muted)
-                }
-            } else {
-                Section("Sign in") {
-                    TextField("Email", text: $email)
-                        .textContentType(.emailAddress)
-                        .keyboardType(.emailAddress)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    SecureField("Password, at least 6 characters", text: $password)
-                        .textContentType(.password)
-                    Button(isWorking ? "Working…" : "Sign in") {
-                        Task { await signIn() }
-                    }
-                    .disabled(!canSubmit || isWorking)
-                    Button("Create account") { Task { await signUp() } }
-                        .disabled(!canSubmit || isWorking)
-                }
-                Section {
-                    Text("Ratings and dishes need an account. The app does not use another sign-in method, so Sign in with Apple is not required.")
-                        .font(.footnote)
-                        .foregroundStyle(Theme.muted)
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Theme.background)
-        .navigationTitle("Account")
         .alert("Account", isPresented: Binding(
             get: { message != nil },
             set: { if !$0 { message = nil } }
@@ -76,10 +53,552 @@ struct AccountView: View {
         } message: {
             Text(message ?? "")
         }
-        .confirmationDialog("Delete your account and ratings?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Delete account", role: .destructive) { Task { await deleteAccount() } }
+        .confirmationDialog("Delete your account?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Delete account and data", role: .destructive) {
+                Task { await deleteAccount() }
+            }
             Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This cannot be undone. Your ratings, dishes, favorites, and friends will be deleted.")
         }
+    }
+
+    private var signedInContent: some View {
+        VStack(spacing: 16) {
+            profileHeaderCard
+            tierCareerCard
+            statsRowCard
+            favoritesCard
+            friendsCard
+            accountSettingsCard
+            dataPrivacyNote
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private var profileHeaderCard: some View {
+        HStack(spacing: 16) {
+            ZStack {
+                Circle()
+                    .fill(Theme.accent.gradient)
+                    .frame(width: 60, height: 60)
+                Text(avatarMonogram)
+                    .font(.title2.weight(.bold))
+                    .foregroundStyle(.white)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(model.userEmail ?? "Signed in")
+                    .font(.headline)
+                    .foregroundStyle(Theme.ink)
+                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(Color.green)
+                        .frame(width: 7, height: 7)
+                    Text("what i eat member")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Theme.muted)
+                }
+            }
+            Spacer()
+        }
+        .padding(16)
+        .background(Color.white)
+        .clipShape(RoundedRectangle(cornerRadius: 18))
+    }
+
+    private var tierCareerCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("LEVEL")
+                        .font(.caption2.weight(.heavy))
+                        .foregroundStyle(Theme.gold)
+                        .tracking(1)
+                    Text(model.tier.title)
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(.white)
+                }
+                Spacer()
+                HStack(spacing: 6) {
+                    Image(systemName: "flame.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.gold)
+                    Text("\(model.tier.level)")
+                        .font(.subheadline.weight(.heavy))
+                        .foregroundStyle(.white)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color.white.opacity(0.12))
+                .clipShape(Capsule())
+            }
+
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.15))
+                        .frame(height: 8)
+                    Capsule()
+                        .fill(Theme.accent)
+                        .frame(width: max(12, geo.size.width * tierProgressRatio), height: 8)
+                }
+            }
+            .frame(height: 8)
+
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "sparkles")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.gold)
+                    .padding(.top, 2)
+                Text(model.tier.nextHint)
+                    .font(.footnote)
+                    .foregroundStyle(Color.white.opacity(0.85))
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.white.opacity(0.08))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+
+            VStack(spacing: 8) {
+                unlockRow(
+                    title: "Rate and vote",
+                    status: "On for every restaurant",
+                    unlocked: true
+                )
+                unlockRow(
+                    title: "Suggest a new dish",
+                    status: model.tier.canAddDish ? "Unlocked at level 3" : "Locked until level 3",
+                    unlocked: model.tier.canAddDish
+                )
+                unlockRow(
+                    title: "Add your own restaurant",
+                    status: model.tier.canAddRestaurant ? "Unlocked at level 4" : "Locked until level 4",
+                    unlocked: model.tier.canAddRestaurant
+                )
+            }
+        }
+        .padding(18)
+        .background(Color(red: 0.12, green: 0.12, blue: 0.14))
+        .clipShape(RoundedRectangle(cornerRadius: 20))
+    }
+
+    private func unlockRow(title: String, status: String, unlocked: Bool) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: unlocked ? "checkmark.circle.fill" : "lock.circle.fill")
+                .foregroundStyle(unlocked ? Color.green : Color.white.opacity(0.35))
+                .font(.subheadline)
+            Text(title)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.white)
+            Spacer()
+            Text(status)
+                .font(.caption2)
+                .foregroundStyle(unlocked ? Color.white.opacity(0.7) : Color.white.opacity(0.4))
+                .multilineTextAlignment(.trailing)
+        }
+    }
+
+    private var tierProgressRatio: CGFloat {
+        switch model.tier.level {
+        case 0:
+            min(1, max(0.05, CGFloat(model.tier.ratingCount) / 3))
+        case 1:
+            min(1, max(0.1, CGFloat(model.tier.ratingCount) / 10))
+        case 2:
+            min(1, max(0.2, CGFloat(model.tier.ratingCount) / 20))
+        case 3:
+            min(1, max(0.3, CGFloat(model.tier.ratingCount) / 40))
+        default:
+            1
+        }
+    }
+
+    private var statsRowCard: some View {
+        HStack(spacing: 0) {
+            statColumn(value: "\(model.tier.ratingCount)", label: "Ratings", icon: "star.fill")
+            Divider().frame(height: 36)
+            statColumn(value: "\(model.tier.goodRatingCount)", label: "Good", icon: "hand.thumbsup.fill")
+            Divider().frame(height: 36)
+            statColumn(
+                value: "\(model.tier.favoriteCountryCount)/\(model.tier.maxFavoriteCountries)",
+                label: "Countries",
+                icon: "flag.fill"
+            )
+        }
+        .padding(.vertical, 14)
+        .background(Color.white)
+        .clipShape(RoundedRectangle(cornerRadius: 18))
+    }
+
+    private func statColumn(value: String, label: String, icon: String) -> some View {
+        VStack(spacing: 4) {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.caption2)
+                    .foregroundStyle(Theme.accent)
+                Text(value)
+                    .font(.headline.weight(.bold))
+                    .foregroundStyle(Theme.ink)
+            }
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(Theme.muted)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var favoritesCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Saved favorites")
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(Theme.ink)
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Favorite countries")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.muted)
+                if let countries = model.favorite?.countries, !countries.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(countries) { country in
+                                HStack(spacing: 6) {
+                                    Text(flagEmoji(for: country.code))
+                                    Text(country.name)
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(Theme.ink)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Theme.peach)
+                                .clipShape(Capsule())
+                            }
+                        }
+                    }
+                } else {
+                    Text("No favorite countries yet.")
+                        .font(.caption)
+                        .foregroundStyle(Theme.muted)
+                }
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Favorite restaurant")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.muted)
+                if let place = model.favorite?.restaurant {
+                    HStack(spacing: 12) {
+                        Image(systemName: "heart.fill")
+                            .font(.title3)
+                            .foregroundStyle(Theme.accent)
+                            .padding(8)
+                            .background(Theme.accent.opacity(0.1))
+                            .clipShape(Circle())
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(place.name)
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(Theme.ink)
+                            Text(place.city)
+                                .font(.caption)
+                                .foregroundStyle(Theme.muted)
+                        }
+                        Spacer()
+                    }
+                    .padding(10)
+                    .background(Theme.peach)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                } else {
+                    Text("Tap the heart on a restaurant to save it here.")
+                        .font(.caption)
+                        .foregroundStyle(Theme.muted)
+                }
+            }
+        }
+        .padding(16)
+        .background(Color.white)
+        .clipShape(RoundedRectangle(cornerRadius: 18))
+    }
+
+    private var friendsCard: some View {
+        let count = model.friends.filter { $0.status == .accepted }.count
+        let requests = model.friends.filter(\.incoming).count
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Friends")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(Theme.ink)
+                Spacer()
+                Text(count == 1 ? "1 friend" : "\(count) friends")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.muted)
+            }
+            Text(requests == 0
+                 ? "Add someone by username. You're friends after they accept."
+                 : (requests == 1 ? "1 person wants to be friends." : "\(requests) people want to be friends."))
+                .font(.caption)
+                .foregroundStyle(Theme.muted)
+            NavigationLink {
+                FriendsView()
+            } label: {
+                HStack {
+                    Image(systemName: "person.badge.plus")
+                    Text("Add friends")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.bold))
+                }
+                .foregroundStyle(Theme.ink)
+                .padding(12)
+                .background(Theme.peach, in: RoundedRectangle(cornerRadius: 12))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(16)
+        .background(Color.white)
+        .clipShape(RoundedRectangle(cornerRadius: 18))
+    }
+
+    private var accountSettingsCard: some View {
+        VStack(spacing: 12) {
+            Button {
+                Task { await signOut() }
+            } label: {
+                HStack {
+                    Image(systemName: "rectangle.portrait.and.arrow.right")
+                    Text("Sign out")
+                        .font(.subheadline.weight(.medium))
+                    Spacer()
+                }
+                .foregroundStyle(Theme.ink)
+                .padding(14)
+                .background(Color.white)
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.line, lineWidth: 1))
+            }
+            Button {
+                confirmDelete = true
+            } label: {
+                HStack {
+                    Image(systemName: "trash")
+                    Text("Delete account")
+                        .font(.subheadline.weight(.medium))
+                    Spacer()
+                }
+                .foregroundStyle(Color.red)
+                .padding(14)
+                .background(Color.red.opacity(0.06))
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+            }
+        }
+    }
+
+    private var dataPrivacyNote: some View {
+        Text("Your ratings, dishes, favorites, friends, and level are stored on your account. Your location is only used for directions and is not saved.")
+            .font(.caption2)
+            .foregroundStyle(Theme.muted)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 12)
+            .padding(.top, 4)
+    }
+
+    private var signedOutContent: some View {
+        VStack(spacing: 18) {
+            heroCard
+            benefitsCard
+            formCard
+            Text("Sign-in is handled by Supabase. This app does not use another sign-in method.")
+                .font(.caption2)
+                .foregroundStyle(Theme.muted)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 16)
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private var heroCard: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "fork.knife.circle.fill")
+                .font(.system(size: 46))
+                .foregroundStyle(Theme.accent)
+                .padding(.top, 4)
+            Text("Join what i eat")
+                .font(.title3.weight(.bold))
+                .foregroundStyle(Theme.ink)
+                .multilineTextAlignment(.center)
+            Text("Vote on the best dishes, unlock levels, and save the places you like.")
+                .font(.subheadline)
+                .foregroundStyle(Theme.muted)
+                .multilineTextAlignment(.center)
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity)
+        .background(Color.white)
+        .clipShape(RoundedRectangle(cornerRadius: 20))
+    }
+
+    private var benefitsCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("WHY JOIN")
+                .font(.caption2.weight(.heavy))
+                .foregroundStyle(Theme.muted)
+                .tracking(0.8)
+            benefitRow(
+                icon: "hand.thumbsup.fill",
+                color: Theme.accent,
+                title: "Vote on the top dishes",
+                desc: "Help people find the dishes worth ordering."
+            )
+            benefitRow(
+                icon: "flame.fill",
+                color: Theme.gold,
+                title: "Levels, then your own dishes",
+                desc: "From level 3 you can suggest a new dish for others to vote on."
+            )
+            benefitRow(
+                icon: "heart.fill",
+                color: Theme.accent,
+                title: "Favorites on your account",
+                desc: "Your favorite countries and restaurant stay with you."
+            )
+        }
+        .padding(18)
+        .background(Color.white)
+        .clipShape(RoundedRectangle(cornerRadius: 18))
+    }
+
+    private func benefitRow(icon: String, color: Color, title: String, desc: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: icon)
+                .font(.headline)
+                .foregroundStyle(color)
+                .frame(width: 24, height: 24)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.ink)
+                Text(desc)
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+            }
+        }
+    }
+
+    private var formCard: some View {
+        VStack(spacing: 16) {
+            Picker("Account mode", selection: $isSignUp) {
+                Text("Sign in").tag(false)
+                Text("Create account").tag(true)
+            }
+            .pickerStyle(.segmented)
+
+            VStack(spacing: 12) {
+                HStack(spacing: 12) {
+                    Image(systemName: "envelope.fill")
+                        .foregroundStyle(Theme.muted)
+                        .frame(width: 20)
+                    TextField("Email", text: $email)
+                        .textContentType(.emailAddress)
+                        .keyboardType(.emailAddress)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+                .padding(14)
+                .background(Theme.peach)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+
+                HStack(spacing: 12) {
+                    Image(systemName: "lock.fill")
+                        .foregroundStyle(Theme.muted)
+                        .frame(width: 20)
+                    Group {
+                        if showPassword {
+                            TextField("Password", text: $password)
+                        } else {
+                            SecureField("Password", text: $password)
+                        }
+                    }
+                    .textContentType(isSignUp ? .newPassword : .password)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    Button {
+                        showPassword.toggle()
+                    } label: {
+                        Image(systemName: showPassword ? "eye.slash.fill" : "eye.fill")
+                            .foregroundStyle(Theme.muted)
+                    }
+                }
+                .padding(14)
+                .background(Theme.peach)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+
+                if isSignUp {
+                    HStack {
+                        Image(systemName: password.count >= 6 ? "checkmark.circle.fill" : "info.circle")
+                            .font(.caption2)
+                            .foregroundStyle(password.count >= 6 ? Color.green : Theme.muted)
+                        Text("Use at least 6 characters")
+                            .font(.caption2)
+                            .foregroundStyle(password.count >= 6 ? Color.green : Theme.muted)
+                        Spacer()
+                    }
+                }
+            }
+
+            Button {
+                Task {
+                    if isSignUp {
+                        await signUp()
+                    } else {
+                        await signIn()
+                    }
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    if isWorking {
+                        ProgressView().tint(.white)
+                    }
+                    Text(isWorking ? "Working…" : (isSignUp ? "Create account" : "Sign in"))
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(.white)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 15)
+                .background(canSubmit && !isWorking ? Theme.accent : Color.gray.opacity(0.4))
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+            }
+            .disabled(!canSubmit || isWorking)
+
+            Button {
+                isSignUp.toggle()
+            } label: {
+                Text(isSignUp ? "Already have an account? Sign in" : "No account yet? Create one")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.accent)
+            }
+        }
+        .padding(18)
+        .background(Color.white)
+        .clipShape(RoundedRectangle(cornerRadius: 18))
+    }
+
+    private var avatarMonogram: String {
+        guard let email = model.userEmail, let first = email.first else { return "W" }
+        return String(first).uppercased()
+    }
+
+    private func flagEmoji(for countryCode: String) -> String {
+        let base: UInt32 = 127397
+        var result = ""
+        for scalar in countryCode.uppercased().unicodeScalars {
+            if let flag = UnicodeScalar(base + scalar.value) {
+                result.unicodeScalars.append(flag)
+            }
+        }
+        return result.isEmpty ? "🌍" : result
     }
 
     private var canSubmit: Bool {

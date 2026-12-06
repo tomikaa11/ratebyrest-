@@ -9,6 +9,9 @@ final class AppModel {
     var schema: SchemaState = .unknown
     var favorite: Favorite?
     var tier = TierProgress()
+    var username: String?
+    var friends: [FriendLink] = []
+    var friendsReady = true
     private var appliedFavoriteCountry = false
 
     var country: Country {
@@ -24,6 +27,9 @@ final class AppModel {
         if userID == nil {
             favorite = nil
             tier = TierProgress()
+            username = nil
+            friends = []
+            friendsReady = true
             return
         }
         if let stored = try? await Backend.fetchFavorite() {
@@ -34,6 +40,7 @@ final class AppModel {
             }
         }
         await refreshTier()
+        await refreshFriends()
     }
 
     func refreshTier() async {
@@ -44,6 +51,46 @@ final class AppModel {
         if let progress = try? await Backend.fetchTier() {
             tier = progress
         }
+    }
+
+    func refreshFriends() async {
+        guard isSignedIn else {
+            username = nil
+            friends = []
+            friendsReady = true
+            return
+        }
+        do {
+            let snapshot = try await Backend.fetchFriends()
+            username = snapshot.username
+            friends = snapshot.links
+            friendsReady = true
+        } catch let error as BackendError {
+            if case .schemaMissing = error {
+                friendsReady = false
+            }
+        } catch {
+            friendsReady = true
+        }
+    }
+
+    func saveUsername(_ name: String) async throws {
+        username = try await Backend.saveUsername(name)
+    }
+
+    func sendFriendRequest(to userID: UUID) async throws {
+        try await Backend.sendFriendRequest(to: userID)
+        await refreshFriends()
+    }
+
+    func acceptFriend(_ id: UUID) async throws {
+        try await Backend.acceptFriend(id)
+        await refreshFriends()
+    }
+
+    func removeFriend(_ id: UUID) async throws {
+        try await Backend.removeFriend(id)
+        await refreshFriends()
     }
 
     func toggleFavoriteCountry(_ code: String) async throws {

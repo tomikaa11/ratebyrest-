@@ -10,57 +10,37 @@ import UIKit
 struct GlobeView: View {
     @Environment(AppModel.self) private var model
     @State private var selectedCity: City?
+    @State private var path = NavigationPath()
     @State private var cityPlacesCount: Int?
+    @State private var cityRating: Double?
     @State private var topCityDish: (name: String, count: Int)?
     @State private var isLoadingCityInfo = false
 
     var body: some View {
         @Bindable var model = model
-        NavigationStack {
+        NavigationStack(path: $path) {
             ZStack(alignment: .bottom) {
                 Theme.background.ignoresSafeArea()
 
                 VStack(spacing: 0) {
-                    HStack(alignment: .center, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Globe")
-                                .font(.title2.weight(.bold))
-                                .foregroundStyle(Theme.ink)
-                            Text("Find a city's food")
-                                .font(.caption)
-                                .foregroundStyle(Theme.muted)
-                        }
+                    HStack {
                         Spacer()
-                        HStack(spacing: 6) {
-                            Image(systemName: "globe.europe.africa.fill")
-                                .font(.caption)
-                                .foregroundStyle(Theme.accent)
-                            CountryPicker(countryCode: $model.countryCode)
-                                .labelsHidden()
-                                .tint(Theme.ink)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(Color.white, in: Capsule())
-                        .overlay(Capsule().stroke(Theme.line, lineWidth: 1))
+                        CountryPicker(countryCode: $model.countryCode)
+                            .labelsHidden()
+                            .tint(Theme.ink)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(Color.white, in: Capsule())
+                            .overlay(Capsule().stroke(Theme.line, lineWidth: 1))
+                        Spacer()
                     }
-                    .padding(.horizontal, 16)
                     .padding(.top, 8)
-                    .padding(.bottom, 4)
 
                     ZStack {
                         Circle()
-                            .fill(
-                                RadialGradient(
-                                    colors: [Color.white, Color(white: 0.95)],
-                                    center: .center,
-                                    startRadius: 40,
-                                    endRadius: 180
-                                )
-                            )
-                            .shadow(color: Color.black.opacity(0.08), radius: 24, y: 10)
-                            .padding(.horizontal, 28)
-                            .padding(.vertical, 8)
+                            .fill(Color(red: 0.99, green: 0.95, blue: 0.93))
+                            .shadow(color: Color(red: 0.85, green: 0.55, blue: 0.5).opacity(0.25), radius: 28, y: 16)
+                            .padding(.horizontal, 36)
                         GlobeRepresentable(
                             cities: model.country.cities,
                             selectedID: selectedCity?.id,
@@ -76,7 +56,7 @@ struct GlobeView: View {
                         )
                     }
                     .frame(maxWidth: .infinity)
-                    .frame(height: 320)
+                    .frame(height: 340)
 
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
@@ -87,19 +67,13 @@ struct GlobeView: View {
                                         selectedCity = city
                                     }
                                 } label: {
-                                    HStack(spacing: 4) {
-                                        if isSelected {
-                                            Image(systemName: "mappin.circle.fill")
-                                                .font(.caption2)
-                                        }
-                                        Text(city.name)
-                                            .font(.subheadline.weight(isSelected ? .bold : .medium))
-                                    }
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 8)
-                                    .background(isSelected ? Theme.accent : Color.white, in: Capsule())
-                                    .foregroundStyle(isSelected ? Color.white : Theme.ink)
-                                    .overlay(Capsule().stroke(isSelected ? Theme.accent : Theme.line, lineWidth: 1))
+                                    Text(city.name)
+                                        .font(.subheadline.weight(.semibold))
+                                        .padding(.horizontal, 16)
+                                        .padding(.vertical, 8)
+                                        .background(isSelected ? Theme.accent : Color.white, in: Capsule())
+                                        .foregroundStyle(isSelected ? Color.white : Theme.ink)
+                                        .overlay(Capsule().stroke(isSelected ? Theme.accent : Color(white: 0.88), lineWidth: 1))
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -112,67 +86,43 @@ struct GlobeView: View {
                 }
 
                 if let selectedCity {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(alignment: .top) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(selectedCity.name)
-                                        .font(.title3.weight(.bold))
-                                        .foregroundStyle(Theme.ink)
-                                    Text(model.country.name)
-                                        .font(.caption.weight(.semibold))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Theme.peach, in: Capsule())
-                                        .foregroundStyle(Theme.accent)
-                                }
-                                if let count = cityPlacesCount {
-                                    Text(count == 1 ? "1 restaurant" : "\(count) restaurants")
-                                        .font(.caption)
-                                        .foregroundStyle(Theme.muted)
-                                } else if isLoadingCityInfo {
-                                    Text("Looking up places…")
-                                        .font(.caption)
-                                        .foregroundStyle(Theme.muted)
-                                } else {
-                                    Text("See the local picks")
-                                        .font(.caption)
-                                        .foregroundStyle(Theme.muted)
-                                }
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack(alignment: .top, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(selectedCity.name)
+                                    .font(.title.weight(.bold))
+                                    .foregroundStyle(Theme.ink)
+                                Text(citySummary)
+                                    .font(.subheadline)
+                                    .foregroundStyle(Theme.muted)
                             }
-                            Spacer()
-                            Image(systemName: "fork.knife.circle.fill")
-                                .font(.system(size: 32))
-                                .foregroundStyle(Theme.accent)
-                        }
-
-                        if let topCityDish {
-                            HStack(spacing: 8) {
-                                Image(systemName: "flame.fill")
-                                    .foregroundStyle(Theme.accent)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text("TOP DISH IN THIS CITY")
+                            Spacer(minLength: 8)
+                            if let topCityDish {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .fill(Color(red: 0.98, green: 0.90, blue: 0.84))
+                                        .frame(width: 72, height: 52)
+                                        .overlay {
+                                            Image(systemName: "fork.knife")
+                                                .foregroundStyle(Theme.accent.opacity(0.7))
+                                        }
+                                    Text("CITY FAVORITE")
                                         .font(.system(size: 9, weight: .bold))
                                         .foregroundStyle(Theme.accent)
                                     Text(topCityDish.name)
-                                        .font(.subheadline.weight(.bold))
+                                        .font(.caption.weight(.bold))
                                         .foregroundStyle(Theme.ink)
-                                        .lineLimit(1)
+                                        .lineLimit(2)
+                                    Text(topCityDish.count == 1 ? "1 vote" : "\(topCityDish.count) votes")
+                                        .font(.caption2)
+                                        .foregroundStyle(Theme.muted)
                                 }
-                                Spacer()
-                                Text(topCityDish.count == 1 ? "1 vote" : "\(topCityDish.count) votes")
-                                    .font(.caption2.weight(.bold))
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
-                                    .background(Color.white, in: Capsule())
-                                    .foregroundStyle(Theme.accent)
+                                .frame(width: 120, alignment: .leading)
                             }
-                            .padding(10)
-                            .background(Theme.peach, in: RoundedRectangle(cornerRadius: 12))
                         }
 
-                        NavigationLink {
-                            CityRestaurantsView(city: selectedCity)
+                        Button {
+                            path.append(selectedCity)
                         } label: {
                             HStack(spacing: 8) {
                                 Text("\(selectedCity.name) restaurants")
@@ -196,14 +146,16 @@ struct GlobeView: View {
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .navigationBar)
-            .onAppear {
-                if selectedCity == nil {
-                    selectedCity = model.country.cities.first
-                }
+            .navigationDestination(for: City.self) { city in
+                CityRestaurantsView(city: city, path: $path)
+            }
+            .navigationDestination(for: RestaurantPlace.self) { place in
+                RestaurantDetailView(place: place)
             }
             .onChange(of: model.countryCode) { _, _ in
                 withAnimation {
-                    selectedCity = model.country.cities.first
+                    selectedCity = nil
+                    path = NavigationPath()
                 }
             }
             .task(id: selectedCity?.id) {
@@ -215,6 +167,7 @@ struct GlobeView: View {
     private func loadCityPreview() async {
         guard let city = selectedCity else {
             cityPlacesCount = nil
+            cityRating = nil
             topCityDish = nil
             return
         }
@@ -229,7 +182,16 @@ struct GlobeView: View {
                 merged.append(place)
             }
             cityPlacesCount = merged.count
-            let previews = await Backend.dishPreviews(for: Array(merged.prefix(10)))
+            let loadedStats = await Backend.stats(for: merged)
+            let rated = loadedStats.values.filter { $0.count > 0 }
+            if rated.isEmpty {
+                cityRating = nil
+            } else {
+                let votes = rated.reduce(0) { $0 + $1.count }
+                let total = rated.reduce(0.0) { $0 + $1.average * Double($1.count) }
+                cityRating = votes == 0 ? nil : total / Double(votes)
+            }
+            let previews = await Backend.dishPreviews(for: merged)
             var dishCounts: [String: Int] = [:]
             for ranks in previews.values {
                 for rank in ranks where rank.votes > 0 {
@@ -243,8 +205,20 @@ struct GlobeView: View {
             }
         } catch {
             cityPlacesCount = nil
+            cityRating = nil
             topCityDish = nil
         }
+    }
+
+    private var citySummary: String {
+        if isLoadingCityInfo && cityPlacesCount == nil {
+            return "Looking up places…"
+        }
+        guard let count = cityPlacesCount else { return "See the local picks" }
+        let places = count == 1 ? "1 restaurant" : "\(count) restaurants"
+        guard let cityRating else { return places }
+        let average = cityRating.formatted(.number.precision(.fractionLength(1)).locale(Locale(identifier: "en_US")))
+        return "\(places) · \(average) rating"
     }
 
     private var countryFocus: (latitude: Double, longitude: Double, distance: Float) {
@@ -378,17 +352,12 @@ private extension GlobeRepresentable {
         sphere.segmentCount = 96
         let material = SCNMaterial()
         material.lightingModel = .lambert
-        material.diffuse.contents = earthImage() ?? PlatformColor(red: 0.12, green: 0.32, blue: 0.52, alpha: 1)
+        material.diffuse.contents = PlatformColor(red: 0.99, green: 0.94, blue: 0.91, alpha: 1)
         material.locksAmbientWithDiffuse = true
-        material.specular.contents = PlatformColor(white: 0.22, alpha: 1)
-        material.shininess = 0.06
         sphere.materials = [material]
         let sphereNode = SCNNode(geometry: sphere)
-        // A textúra közepe a greenwichi délkör. A gömb alapból ezt a +Z felé teszi,
-        // a városok hosszúsága viszont a +X-től indul.
         sphereNode.eulerAngles.y = .pi / 2
         root.addChildNode(sphereNode)
-        root.addChildNode(atmosphereNode())
 
         let pins = SCNNode()
         pins.name = "pins"
@@ -407,14 +376,14 @@ private extension GlobeRepresentable {
         let sun = SCNNode()
         sun.light = SCNLight()
         sun.light?.type = .directional
-        sun.light?.intensity = 620
+        sun.light?.intensity = 900
         sun.eulerAngles = SCNVector3(-0.6, 0.5, 0)
         scene.rootNode.addChildNode(sun)
 
         let ambient = SCNNode()
         ambient.light = SCNLight()
         ambient.light?.type = .ambient
-        ambient.light?.intensity = 480
+        ambient.light?.intensity = 700
         scene.rootNode.addChildNode(ambient)
         return scene
     }
@@ -422,34 +391,89 @@ private extension GlobeRepresentable {
     func pin(for city: City, selected: Bool) -> SCNNode {
         let container = SCNNode()
         container.name = city.id
-        container.position = surfacePosition(latitude: city.latitude, longitude: city.longitude, radius: 1.02)
+        container.position = surfacePosition(latitude: city.latitude, longitude: city.longitude, radius: 1.0)
 
-        let sphere = SCNSphere(radius: selected ? 0.024 : 0.012)
-        let material = SCNMaterial()
-        let color = selected
-            ? PlatformColor(red: 0.90, green: 0.15, blue: 0.15, alpha: 1)
-            : PlatformColor(red: 0.65, green: 0.20, blue: 0.20, alpha: 0.85)
-        material.diffuse.contents = color
-        material.emission.contents = color
-        sphere.materials = [material]
-        let sphereNode = SCNNode(geometry: sphere)
-        sphereNode.name = city.id
-        container.addChildNode(sphereNode)
+        let blob = SCNSphere(radius: selected ? 0.14 : 0.09)
+        let blobMaterial = SCNMaterial()
+        blobMaterial.lightingModel = .constant
+        blobMaterial.diffuse.contents = PlatformColor(red: 0.98, green: 0.62, blue: 0.58, alpha: 1)
+        blobMaterial.transparency = selected ? 0.28 : 0.45
+        blobMaterial.blendMode = .alpha
+        blobMaterial.writesToDepthBuffer = false
+        blob.materials = [blobMaterial]
+        let blobNode = SCNNode(geometry: blob)
+        blobNode.name = city.id
+        container.addChildNode(blobNode)
+
+        let dot = SCNSphere(radius: selected ? 0.034 : 0.018)
+        let dotMaterial = SCNMaterial()
+        dotMaterial.lightingModel = .constant
+        dotMaterial.diffuse.contents = selected
+            ? PlatformColor(red: 0.90, green: 0.16, blue: 0.16, alpha: 1)
+            : PlatformColor(red: 0.92, green: 0.35, blue: 0.32, alpha: 1)
+        dot.materials = [dotMaterial]
+        let dotNode = SCNNode(geometry: dot)
+        dotNode.name = city.id
+        dotNode.position = SCNVector3(0, 0, 0.02)
+        container.addChildNode(dotNode)
 
         if selected {
-            let halo = SCNSphere(radius: 0.036)
-            let haloMaterial = SCNMaterial()
-            let haloColor = PlatformColor(red: 0.95, green: 0.30, blue: 0.25, alpha: 0.35)
-            haloMaterial.diffuse.contents = haloColor
-            haloMaterial.emission.contents = haloColor
-            haloMaterial.isDoubleSided = true
-            haloMaterial.blendMode = .add
-            halo.materials = [haloMaterial]
-            let haloNode = SCNNode(geometry: halo)
-            haloNode.name = city.id
-            container.addChildNode(haloNode)
+            container.addChildNode(labelNode(named: city.name, cityID: city.id))
         }
         return container
+    }
+
+    func labelNode(named title: String, cityID: String) -> SCNNode {
+        let width: CGFloat = 0.42
+        let height: CGFloat = 0.11
+        let plane = SCNPlane(width: width, height: height)
+        plane.cornerRadius = 0.055
+        let material = SCNMaterial()
+        material.lightingModel = .constant
+        material.diffuse.contents = labelImage(title)
+        material.isDoubleSided = true
+        plane.materials = [material]
+        let node = SCNNode(geometry: plane)
+        node.name = cityID
+        node.position = SCNVector3(0.16, 0.08, 0.04)
+        node.constraints = [SCNBillboardConstraint()]
+        return node
+    }
+
+    func labelImage(_ title: String) -> PlatformImage {
+        let size = CGSize(width: 280, height: 72)
+        #if os(macOS)
+        let image = NSImage(size: size)
+        image.lockFocus()
+        NSColor.black.setFill()
+        NSBezierPath(roundedRect: NSRect(origin: .zero, size: size), xRadius: 36, yRadius: 36).fill()
+        let text = NSAttributedString(
+            string: title,
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 28, weight: .semibold),
+                .foregroundColor: NSColor.white
+            ]
+        )
+        let textSize = text.size()
+        text.draw(at: NSPoint(x: (size.width - textSize.width) / 2, y: (size.height - textSize.height) / 2))
+        image.unlockFocus()
+        return image
+        #else
+        let renderer = UIGraphicsImageRenderer(size: size)
+        return renderer.image { _ in
+            UIColor.black.setFill()
+            UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 36).fill()
+            let text = NSAttributedString(
+                string: title,
+                attributes: [
+                    .font: UIFont.systemFont(ofSize: 28, weight: .semibold),
+                    .foregroundColor: UIColor.white
+                ]
+            )
+            let textSize = text.size()
+            text.draw(at: CGPoint(x: (size.width - textSize.width) / 2, y: (size.height - textSize.height) / 2))
+        }
+        #endif
     }
 
     func surfacePosition(latitude: Double, longitude: Double, radius: Float) -> SCNVector3 {
@@ -462,37 +486,6 @@ private extension GlobeRepresentable {
         )
     }
 
-    func atmosphereNode() -> SCNNode {
-        let halo = SCNSphere(radius: 1.045)
-        halo.segmentCount = 64
-        let material = SCNMaterial()
-        material.lightingModel = .constant
-        material.diffuse.contents = PlatformColor.black
-        material.emission.contents = PlatformColor.black
-        material.blendMode = .add
-        material.isDoubleSided = false
-        material.writesToDepthBuffer = false
-        material.shaderModifiers = [
-            .surface: """
-            float rim = 1.0 - abs(dot(normalize(_surface.view), normalize(_surface.normal)));
-            rim = pow(rim, 1.7);
-            _surface.emission = vec4(0.55, 0.74, 0.95, 1.0) * rim * 1.35;
-            """
-        ]
-        halo.materials = [material]
-        let node = SCNNode(geometry: halo)
-        node.name = "atmosphere"
-        return node
-    }
-
-    func earthImage() -> PlatformImage? {
-        guard let url = Bundle.main.url(forResource: "earth", withExtension: "jpg") else { return nil }
-#if os(macOS)
-        return NSImage(contentsOf: url)
-#else
-        return UIImage(contentsOfFile: url.path)
-#endif
-    }
 }
 
 #if os(macOS)

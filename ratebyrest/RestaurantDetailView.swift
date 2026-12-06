@@ -1,5 +1,9 @@
 import SwiftUI
 
+#if canImport(UIKit)
+import UIKit
+#endif
+
 struct RestaurantDetailView: View {
     @Environment(AppModel.self) private var model
     let place: RestaurantPlace
@@ -31,175 +35,39 @@ struct RestaurantDetailView: View {
         DishRank.ranked(from: dishes, userID: model.userID, limit: 5)
     }
 
+    private var maxVotes: Int {
+        max(topDishes.map { displayedVotes($0) }.max() ?? 1, 1)
+    }
+
     private var voteSummary: String {
         if dishes.isEmpty { return "No votes yet" }
         return dishes.count == 1 ? "1 vote" : "\(dishes.count) votes"
     }
 
+    private var isFavorite: Bool {
+        model.favorite?.placeKey == place.placeKey
+    }
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                ZStack(alignment: .bottomLeading) {
-                    RoundedRectangle(cornerRadius: 22)
-                        .fill(
-                            LinearGradient(
-                                colors: [Theme.accent.opacity(0.85), Color(red: 0.15, green: 0.10, blue: 0.08)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .frame(height: 160)
-                        .overlay(
-                            Image(systemName: "fork.knife")
-                                .font(.system(size: 60))
-                                .foregroundStyle(Color.white.opacity(0.15))
-                                .offset(x: 100, y: -20)
-                        )
-                    
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("RESTAURANT")
-                            .font(.caption2.weight(.black))
-                            .foregroundStyle(Theme.gold)
-                            .tracking(1.5)
-                        Text(place.name)
-                            .font(.title2.weight(.black))
-                            .foregroundStyle(Color.white)
-                            .lineLimit(1)
-                    }
-                    .padding(16)
-                }
-                    .overlay(alignment: .topTrailing) {
-                        Button {
-                            Task { await markFavorite() }
-                        } label: {
-                            Image(systemName: model.favorite?.placeKey == place.placeKey ? "heart.fill" : "heart")
-                                .font(.body.weight(.semibold))
-                                .foregroundStyle(Theme.ink)
-                                .frame(width: 36, height: 36)
-                                .background(Color.white, in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .padding(10)
-                    }
-
-                HStack(spacing: 8) {
-                    Text("Top 5")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(Color(white: 0.94), in: Capsule())
-                    NavigationLink {
-                        RouteView(place: place)
-                    } label: {
-                        Text("Directions")
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(Color.white, in: Capsule())
-                            .overlay(Capsule().stroke(Color(white: 0.82), lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                    Spacer()
-                }
-
-                Text(place.address)
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.muted)
-                if model.isSignedIn {
-                    StarRating(value: myStars, interactive: true) { star in
-                        Task { await rate(star) }
-                    }
-                    Text(myStars == 0 ? "Tap the stars to rate." : "Your rating: \(myStars)/5")
-                        .font(.footnote)
-                        .foregroundStyle(Theme.muted)
-                } else {
-                    Button("Sign in to rate") { showAccount = true }
-                        .font(.subheadline.weight(.semibold))
-                    if let average {
-                        AverageLabel(stats: average)
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Top 5 dishes")
-                        .font(.title3.weight(.bold))
-                    Text(voteSummary)
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.muted)
-                    if let dish = topDishes.first {
-                        Text(MenuEstimate.blurb(for: dish.name, place: place))
-                            .font(.subheadline)
-                            .foregroundStyle(Theme.muted)
-                    }
-                }
-
-                if topDishes.isEmpty {
-                    Text("No dishes yet. Suggest the first thing worth ordering.")
-                        .foregroundStyle(Theme.muted)
-                } else {
-                    ForEach(Array(topDishes.enumerated()), id: \.element.id) { index, dish in
-                        DishVoteRow(
-                            dish: dish,
-                            rank: index + 1,
-                            votes: displayedVotes(dish),
-                            voted: isVoted(dish),
-                            isBusy: votingKey == DishRank.normalize(dish.name),
-                            onVote: { Task { await toggleVote(dish) } },
-                            onReport: {
-                                reportDishID = dish.myDishID ?? dishes.first {
-                                    DishRank.normalize($0.name) == DishRank.normalize(dish.name)
-                                }?.id
-                                showReport = true
-                            }
-                        )
-                    }
-                }
-
-                if model.tier.canAddDish {
-                    TextField("For example, goulash soup", text: $dishName)
-                        .padding(12)
-                        .background(Color(white: 0.95), in: RoundedRectangle(cornerRadius: 12))
-                    Button(isWorking ? "Saving…" : "+ Suggest a new dish") {
-                        Task { await addDish() }
-                    }
-                    .font(.headline)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
-                    .background(Color.black, in: Capsule())
-                    .foregroundStyle(.white)
-                    .buttonStyle(.plain)
-                    .disabled(isWorking || dishName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                } else if model.isSignedIn {
-                    Text("You can suggest a new dish from level 3. \(model.tier.nextHint)")
-                        .font(.footnote)
-                        .foregroundStyle(Theme.muted)
-                } else {
-                    Text("Sign in to vote on a dish. Suggesting a new one starts at level 3.")
-                        .font(.footnote)
-                        .foregroundStyle(Theme.muted)
-                }
-
-                Button("Report this restaurant") {
-                    reportDishID = nil
-                    showReport = true
-                }
-                .font(.footnote)
-                .foregroundStyle(Theme.muted)
+            VStack(alignment: .leading, spacing: 20) {
+                restaurantHeroCard
+                ratingCard
+                topDishesSection
+                newDishSection
+                footerActions
             }
-            .padding(16)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
         }
-        .background(Theme.background)
+        .background(Color(white: 0.97).ignoresSafeArea())
         .navigationTitle(place.name)
         .navigationBarTitleDisplayMode(.inline)
+        .refreshable { await reload() }
         .task { await reload() }
         .sheet(isPresented: $showAccount, onDismiss: { Task { await reload() } }) {
             NavigationStack {
                 AccountView()
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Close") { showAccount = false }
-                        }
-                    }
             }
         }
         .confirmationDialog("What are you reporting?", isPresented: $showReport, titleVisibility: .visible) {
@@ -216,6 +84,337 @@ struct RestaurantDetailView: View {
         } message: {
             Text(status ?? "")
         }
+    }
+
+    private var restaurantHeroCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ZStack(alignment: .topTrailing) {
+                RoundedRectangle(cornerRadius: 22)
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color(red: 0.16, green: 0.16, blue: 0.18),
+                                Color(red: 0.08, green: 0.08, blue: 0.09)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .frame(height: 140)
+                    .overlay(alignment: .bottomLeading) {
+                        HStack(spacing: 8) {
+                            Label(place.city, systemImage: "mappin.and.ellipse")
+                                .font(.caption.weight(.bold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Theme.accent, in: Capsule())
+                                .foregroundStyle(.white)
+                            Text(place.countryName)
+                                .font(.caption.weight(.medium))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Color.white.opacity(0.18), in: Capsule())
+                                .foregroundStyle(.white)
+                        }
+                        .padding(14)
+                    }
+
+                Button {
+                    haptic(.medium)
+                    Task { await markFavorite() }
+                } label: {
+                    Image(systemName: isFavorite ? "heart.fill" : "heart")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(isFavorite ? Theme.accent : Theme.ink)
+                        .frame(width: 44, height: 44)
+                        .background(Color.white, in: Circle())
+                        .shadow(color: .black.opacity(0.15), radius: 6, y: 3)
+                }
+                .buttonStyle(.plain)
+                .padding(12)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(place.name)
+                    .font(.title2.weight(.bold))
+                    .foregroundStyle(Theme.ink)
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "location.fill")
+                        .font(.caption)
+                        .foregroundStyle(Theme.muted)
+                        .padding(.top, 2)
+                    Text(place.address)
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.muted)
+                }
+            }
+
+            HStack(spacing: 10) {
+                NavigationLink {
+                    RouteView(place: place)
+                } label: {
+                    Label("Directions", systemImage: "arrow.triangle.turn.up.right.diamond.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .background(Color.white, in: RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(white: 0.86), lineWidth: 1))
+                        .foregroundStyle(Theme.ink)
+                }
+                .buttonStyle(.plain)
+
+                ShareLink(
+                    item: "\(place.name) — \(place.address), \(place.city)",
+                    subject: Text(place.name),
+                    message: Text("See the top dishes at \(place.name) in what i eat.")
+                ) {
+                    Label("Share", systemImage: "square.and.arrow.up")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 11)
+                        .background(Color.white, in: RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(white: 0.86), lineWidth: 1))
+                        .foregroundStyle(Theme.ink)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(16)
+        .background(Color.white, in: RoundedRectangle(cornerRadius: 22))
+    }
+
+    private var ratingCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Restaurant rating")
+                    .font(.headline.weight(.bold))
+                    .foregroundStyle(Theme.ink)
+                if let average {
+                    HStack(spacing: 6) {
+                        Text(average.average.formatted(.number.precision(.fractionLength(1)).locale(Locale(identifier: "en_US"))))
+                            .font(.title3.weight(.bold))
+                            .foregroundStyle(Theme.accent)
+                        Text("★")
+                            .font(.title3.weight(.bold))
+                            .foregroundStyle(Theme.accent)
+                        Text("· \(average.count) \(average.count == 1 ? "rating" : "ratings")")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.muted)
+                    }
+                } else {
+                    Text("No star rating yet")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.muted)
+                }
+            }
+
+            Divider()
+
+            if model.isSignedIn {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Your rating")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(Theme.ink)
+                        Spacer()
+                        if myStars > 0 {
+                            Text("\(myStars) / 5")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(Theme.accent)
+                        }
+                    }
+                    StarRating(value: myStars, interactive: true) { star in
+                        haptic(.light)
+                        Task { await rate(star) }
+                    }
+                    Text(myStars == 0 ? "Tap the stars to rate." : "Saved. Tap the stars again to change it.")
+                        .font(.caption)
+                        .foregroundStyle(Theme.muted)
+                }
+            } else {
+                Button {
+                    showAccount = true
+                } label: {
+                    HStack {
+                        Image(systemName: "person.circle")
+                        Text("Sign in to rate")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.bold))
+                    }
+                    .padding(12)
+                    .background(Color(white: 0.95), in: RoundedRectangle(cornerRadius: 12))
+                    .foregroundStyle(Theme.ink)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(16)
+        .background(Color.white, in: RoundedRectangle(cornerRadius: 20))
+    }
+
+    private var topDishesSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 6) {
+                Image(systemName: "flame.fill")
+                    .font(.headline)
+                    .foregroundStyle(Theme.accent)
+                Text("Top 5 dishes")
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(Theme.ink)
+            }
+            Text("What people here say is worth ordering.")
+                .font(.subheadline)
+                .foregroundStyle(Theme.muted)
+            Text(voteSummary)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Theme.accent)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Theme.accent.opacity(0.12), in: Capsule())
+
+            if topDishes.isEmpty {
+                VStack(spacing: 12) {
+                    Image(systemName: "fork.knife.circle")
+                        .font(.system(size: 48))
+                        .foregroundStyle(Theme.muted.opacity(0.6))
+                    Text("No voted dishes yet")
+                        .font(.headline)
+                        .foregroundStyle(Theme.ink)
+                    Text("Be the first to suggest the dish worth ordering.")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.muted)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 28)
+                .background(Color.white, in: RoundedRectangle(cornerRadius: 20))
+            } else {
+                ForEach(Array(topDishes.enumerated()), id: \.element.id) { index, dish in
+                    let votes = displayedVotes(dish)
+                    ModernDishRow(
+                        dish: dish,
+                        rank: index + 1,
+                        votes: votes,
+                        voted: isVoted(dish),
+                        relativeProgress: Double(votes) / Double(maxVotes),
+                        isBusy: votingKey == DishRank.normalize(dish.name),
+                        onVote: {
+                            haptic(.medium)
+                            Task { await toggleVote(dish) }
+                        },
+                        onReport: {
+                            reportDishID = dish.myDishID ?? dishes.first {
+                                DishRank.normalize($0.name) == DishRank.normalize(dish.name)
+                            }?.id
+                            showReport = true
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    private var newDishSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Suggest a dish")
+                .font(.headline.weight(.bold))
+                .foregroundStyle(Theme.ink)
+
+            if model.tier.canAddDish {
+                VStack(spacing: 10) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "fork.knife")
+                            .foregroundStyle(Theme.accent)
+                        TextField("For example, beef stew", text: $dishName)
+                            .autocorrectionDisabled()
+                    }
+                    .padding(14)
+                    .background(Color(white: 0.95), in: RoundedRectangle(cornerRadius: 14))
+                    Button {
+                        haptic(.medium)
+                        Task { await addDish() }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if isWorking {
+                                ProgressView().tint(.white)
+                            } else {
+                                Image(systemName: "plus.circle.fill")
+                            }
+                            Text(isWorking ? "Saving…" : "Add to the top 5")
+                                .fontWeight(.bold)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .background(Theme.accent, in: RoundedRectangle(cornerRadius: 14))
+                        .foregroundStyle(.white)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isWorking || dishName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                .padding(16)
+                .background(Color.white, in: RoundedRectangle(cornerRadius: 20))
+            } else if model.isSignedIn {
+                HStack(alignment: .top, spacing: 12) {
+                    Image(systemName: "lock.fill")
+                        .font(.title3)
+                        .foregroundStyle(Theme.accent)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Suggest a new dish from level 3")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(Theme.ink)
+                        Text(model.tier.nextHint)
+                            .font(.footnote)
+                            .foregroundStyle(Theme.muted)
+                    }
+                    Spacer()
+                }
+                .padding(16)
+                .background(Color.white, in: RoundedRectangle(cornerRadius: 20))
+            } else {
+                Button {
+                    showAccount = true
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "lock.fill")
+                            .foregroundStyle(Theme.muted)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Sign in to vote")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(Theme.ink)
+                            Text("You can vote once you sign in. Suggesting a new dish starts at level 3.")
+                                .font(.caption)
+                                .foregroundStyle(Theme.muted)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(Theme.muted)
+                    }
+                    .padding(14)
+                    .background(Color.white, in: RoundedRectangle(cornerRadius: 16))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private var footerActions: some View {
+        HStack {
+            Spacer()
+            Button {
+                reportDishID = nil
+                showReport = true
+            } label: {
+                Label("Report this restaurant", systemImage: "flag")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.muted)
+            }
+            .buttonStyle(.plain)
+            Spacer()
+        }
+        .padding(.bottom, 24)
     }
 
     private func markFavorite() async {
@@ -283,6 +482,7 @@ struct RestaurantDetailView: View {
             try await Backend.addDish(restaurantID: saved.id, name: name)
             dishName = ""
             dishes = try await Backend.dishes(restaurantID: saved.id)
+            await model.refreshTier()
         } catch {
             status = error.localizedDescription
         }
@@ -328,6 +528,7 @@ struct RestaurantDetailView: View {
             }
             dishes = try await Backend.dishes(restaurantID: saved.id)
             voteOverride[key] = nil
+            await model.refreshTier()
         } catch {
             voteOverride[key] = nil
             status = error.localizedDescription
@@ -348,70 +549,89 @@ struct RestaurantDetailView: View {
             status = error.localizedDescription
         }
     }
+
+    private func haptic(_ style: UIImpactFeedbackGenerator.FeedbackStyle) {
+        #if os(iOS)
+        let impact = UIImpactFeedbackGenerator(style: style)
+        impact.impactOccurred()
+        #endif
+    }
 }
 
-private struct DishVoteRow: View {
+private struct ModernDishRow: View {
     let dish: DishRank
     let rank: Int
     let votes: Int
     let voted: Bool
+    let relativeProgress: Double
     let isBusy: Bool
     let onVote: () -> Void
     let onReport: () -> Void
 
-    private var isFirst: Bool { rank == 1 }
+    private var isTopOne: Bool { rank == 1 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            // Felső sor: Helyezés badge és fogásnév
             HStack(alignment: .top, spacing: 12) {
-                Text(isFirst ? "#1" : "#\(rank)")
-                    .font(.caption.weight(.black))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(isFirst ? Theme.accent : Color(white: 0.92), in: Capsule())
-                    .foregroundStyle(isFirst ? Color.white : Theme.ink)
+                VStack(spacing: 4) {
+                    if isTopOne {
+                        Image(systemName: "crown.fill")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(Theme.gold)
+                    }
+                    Text("#\(rank)")
+                        .font(.caption.weight(.heavy))
+                        .foregroundStyle(isTopOne ? Theme.accent : Theme.ink)
+                }
+                .frame(width: 38, height: 38)
+                .background(isTopOne ? Theme.accent.opacity(0.12) : Color(white: 0.94), in: RoundedRectangle(cornerRadius: 10))
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(dish.name)
-                        .font(.headline.weight(.bold))
-                        .foregroundStyle(Theme.ink)
-                        .lineLimit(2)
-                    
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Text(dish.name)
+                            .font(.headline.weight(.bold))
+                            .foregroundStyle(Theme.ink)
+                            .lineLimit(2)
+                        if isTopOne {
+                            Text("Favorite")
+                                .font(.system(size: 10, weight: .bold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Theme.accent, in: Capsule())
+                                .foregroundStyle(.white)
+                        }
+                    }
                     Text(MenuEstimate.priceText(for: dish.name) + " · estimate")
                         .font(.caption2)
                         .foregroundStyle(Theme.muted)
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(Color(white: 0.92))
+                                .frame(height: 5)
+                            Capsule()
+                                .fill(isTopOne ? Theme.accent : Color(white: 0.4))
+                                .frame(width: max(10, geo.size.width * CGFloat(relativeProgress)), height: 5)
+                        }
+                    }
+                    .frame(height: 5)
                 }
 
-                Spacer(minLength: 8)
-            }
-
-            // Alsó sor: Szavazatszám és az interaktív egyérintéses gomb
-            HStack(alignment: .center) {
-                HStack(spacing: 4) {
-                    Image(systemName: "flame.fill")
-                        .font(.caption)
-                        .foregroundStyle(Theme.accent)
-                    Text("\(votes) votes")
-                        .font(.subheadline.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(Theme.muted)
-                }
-
-                Spacer()
+                Spacer(minLength: 4)
 
                 Button(action: onVote) {
-                    HStack(spacing: 6) {
-                        Image(systemName: voted ? "checkmark.circle.fill" : "hand.thumbsup.fill")
-                            .font(.subheadline.weight(.bold))
-                        Text(voted ? "Voted (\(votes))" : "I recommend this (\(votes))")
-                            .font(.subheadline.weight(.bold))
+                    VStack(spacing: 3) {
+                        Image(systemName: voted ? "arrow.up.circle.fill" : "arrow.up.circle")
+                            .font(.title3.weight(.bold))
+                        Text("\(votes)")
+                            .font(.subheadline.weight(.bold).monospacedDigit())
+                        Text(voted ? "Voted" : "Vote")
+                            .font(.system(size: 9, weight: .bold))
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .foregroundStyle(voted ? Color.white : Theme.accent)
-                    .background(voted ? Theme.accent : Color.white, in: Capsule())
-                    .overlay(Capsule().stroke(Theme.accent, lineWidth: 1.5))
-                    .shadow(color: voted ? Theme.accent.opacity(0.35) : Color.clear, radius: 6, y: 2)
+                    .frame(width: 68, height: 62)
+                    .foregroundStyle(voted ? Color.white : Theme.ink)
+                    .background(voted ? Theme.accent : Color.white, in: RoundedRectangle(cornerRadius: 14))
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(voted ? Theme.accent : Color(white: 0.85), lineWidth: 1.5))
                 }
                 .buttonStyle(.plain)
                 .disabled(isBusy)
@@ -419,19 +639,19 @@ private struct DishVoteRow: View {
 
             HStack {
                 Spacer()
-                Button("Report", action: onReport)
-                    .font(.caption2)
-                    .foregroundStyle(Theme.muted.opacity(0.8))
-                    .buttonStyle(.plain)
+                Button(action: onReport) {
+                    Label("Report dish", systemImage: "flag")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.muted.opacity(0.8))
+                }
+                .buttonStyle(.plain)
             }
         }
         .padding(14)
-        .background(isFirst ? Theme.peach : Color.white, in: RoundedRectangle(cornerRadius: 22))
+        .background(Color.white, in: RoundedRectangle(cornerRadius: 18))
         .overlay(
-            RoundedRectangle(cornerRadius: 22)
-                .stroke(isFirst ? Theme.accent : Theme.line, lineWidth: isFirst ? 1.5 : 1)
+            RoundedRectangle(cornerRadius: 18)
+                .stroke(isTopOne ? Theme.accent.opacity(0.3) : Color(white: 0.92), lineWidth: 1)
         )
-        .shadow(color: isFirst ? Theme.accent.opacity(0.12) : Color.black.opacity(0.04), radius: 10, y: 4)
     }
 }
-
