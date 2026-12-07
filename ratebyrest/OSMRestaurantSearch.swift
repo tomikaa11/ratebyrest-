@@ -75,7 +75,7 @@ enum OSMRestaurantSearch {
             guard seen.insert(place.placeKey).inserted else { continue }
             places.append(place)
         }
-        return places
+        return collapseNearbyDuplicates(places.map { ($0, 0) }).map(\.place)
     }
 
     fileprivate static func download(city: City, countryName: String) async throws -> [RestaurantPlace] {
@@ -145,10 +145,60 @@ enum OSMRestaurantSearch {
             let meters = distance(from: city, latitude: place.latitude, longitude: place.longitude)
             ranked.append((place, meters))
         }
-        ranked.sort { $0.meters < $1.meters }
-        return ranked.prefix(resultCap).map(\.place).sorted {
-            $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        let unique = collapseNearbyDuplicates(ranked)
+        return unique
+            .sorted { $0.meters < $1.meters }
+            .prefix(resultCap)
+            .map(\.place)
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    /// Same name within 80 m is one place (a node and the building outline). A chain farther away stays.
+    private static func collapseNearbyDuplicates(
+        _ ranked: [(place: RestaurantPlace, meters: Double)]
+    ) -> [(place: RestaurantPlace, meters: Double)] {
+        let ordered = ranked.sorted { lhs, rhs in
+            let leftAddress = hasStreetAddress(lhs.place)
+            let rightAddress = hasStreetAddress(rhs.place)
+            if leftAddress != rightAddress { return leftAddress }
+            if lhs.meters != rhs.meters { return lhs.meters < rhs.meters }
+            return lhs.place.placeKey < rhs.place.placeKey
         }
+        var keptByName: [String: [RestaurantPlace]] = [:]
+        var kept: [(place: RestaurantPlace, meters: Double)] = []
+        for item in ordered {
+            let name = normalizedName(item.place.name)
+            var nearby = keptByName[name] ?? []
+            if nearby.contains(where: { metersBetween($0, item.place) < 80 }) {
+                continue
+            }
+            nearby.append(item.place)
+            keptByName[name] = nearby
+            kept.append(item)
+        }
+        return kept
+    }
+
+    private static func normalizedName(_ name: String) -> String {
+        let folded = name
+            .folding(options: .diacriticInsensitive, locale: Locale(identifier: "hu_HU"))
+            .lowercased()
+        let scalars = folded.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) || $0 == " " }
+        return String(String.UnicodeScalarView(scalars))
+            .split(separator: " ")
+            .joined(separator: " ")
+    }
+
+    private static func hasStreetAddress(_ place: RestaurantPlace) -> Bool {
+        let address = place.address.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !address.isEmpty && address.caseInsensitiveCompare(place.city) != .orderedSame
+    }
+
+    private static func metersBetween(_ lhs: RestaurantPlace, _ rhs: RestaurantPlace) -> Double {
+        let latitudeDelta = (lhs.latitude - rhs.latitude) * 111_320
+        let longitudeScale = cos(lhs.latitude * .pi / 180)
+        let longitudeDelta = (lhs.longitude - rhs.longitude) * 111_320 * longitudeScale
+        return (latitudeDelta * latitudeDelta + longitudeDelta * longitudeDelta).squareRoot()
     }
 
     private static func distance(from city: City, latitude: Double, longitude: Double) -> Double {
@@ -166,7 +216,7 @@ private actor OSMCache {
     private var inflight: [String: Task<[RestaurantPlace], Error>] = [:]
 
     func places(city: City, countryName: String) async throws -> [RestaurantPlace] {
-        let key = "\(city.countryCode)|\(city.name)|v1"
+        let key = "\(city.countryCode)|\(city.name)|v2"
         if let cached = fresh(key) {
             return cached
         }
