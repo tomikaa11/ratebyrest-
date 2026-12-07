@@ -156,12 +156,123 @@ struct DishRow: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
+enum DietKind: String, CaseIterable, Identifiable, Hashable, Sendable {
+    case vegetarian = "Vegetarian"
+    case vegan = "Vegan"
+    case glutenFree = "Gluten-free"
+
+    var id: String { rawValue }
+
+    var storageKey: String {
+        switch self {
+        case .vegetarian: "vegetarian"
+        case .vegan: "vegan"
+        case .glutenFree: "gluten-free"
+        }
+    }
+
+    init?(storageKey: String) {
+        switch storageKey {
+        case "vegetarian": self = .vegetarian
+        case "vegan": self = .vegan
+        case "gluten-free": self = .glutenFree
+        default: return nil
+        }
+    }
+}
+
+enum Allergen: String, CaseIterable, Identifiable, Hashable, Sendable {
+    case gluten = "Gluten"
+    case milk = "Milk"
+    case eggs = "Eggs"
+    case nuts = "Nuts"
+    case shellfish = "Shellfish"
+    case soy = "Soy"
+
+    var id: String { rawValue }
+    var storageKey: String { rawValue.lowercased() }
+
+    init?(storageKey: String) {
+        self.init(rawValue: storageKey.prefix(1).uppercased() + storageKey.dropFirst())
+    }
+}
+
+struct DishMarks: Hashable, Sendable {
+    var diets: Set<DietKind> = []
+    var allergens: Set<Allergen> = []
+    var tagged: Bool = false
+}
+
+struct PlaceRoute: Hashable, Sendable {
+    let place: RestaurantPlace
+    var diet: DietKind? = nil
+    var avoided: Set<Allergen> = []
+}
+
+enum FoodFilter {
+    static func matches(place: RestaurantPlace, dishes: [DishRank], diet: DietKind?, avoiding: Set<Allergen>) -> Bool {
+        if let diet, !matchesDiet(diet, place: place, dishes: dishes) {
+            return false
+        }
+        if !avoiding.isEmpty {
+            let safe = dishes.contains { $0.tagged && $0.allergens.isDisjoint(with: avoiding) }
+            if !safe { return false }
+        }
+        return true
+    }
+
+    static func visibleDishes(_ dishes: [DishRank], diet: DietKind?, avoiding: Set<Allergen>) -> [DishRank] {
+        dishes.filter { dish in
+            if let diet {
+                let dietMatch = dish.diets.contains(diet) || nameMatches(diet, dish.name)
+                if !dietMatch { return false }
+            }
+            if !avoiding.isEmpty {
+                return dish.tagged && dish.allergens.isDisjoint(with: avoiding)
+            }
+            return true
+        }
+    }
+
+    private static func matchesDiet(_ diet: DietKind, place: RestaurantPlace, dishes: [DishRank]) -> Bool {
+        if nameMatches(diet, place.name) { return true }
+        return dishes.contains { $0.diets.contains(diet) || nameMatches(diet, $0.name) }
+    }
+
+    static func nameMatches(_ diet: DietKind, _ text: String) -> Bool {
+        let value = text
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US"))
+            .lowercased()
+        switch diet {
+        case .vegetarian:
+            return value.contains("vegetarian")
+        case .vegan:
+            return value.contains("vegan")
+        case .glutenFree:
+            return value.contains("gluten-free") || value.contains("gluten free") || value.contains("glutenmentes")
+        }
+    }
+}
+
 struct DishRank: Identifiable, Hashable, Sendable {
     let name: String
     let votes: Int
     let myDishID: UUID?
+    var diets: Set<DietKind> = []
+    var allergens: Set<Allergen> = []
+    var tagged: Bool = false
 
     var id: String { name }
+
+    var tagLine: String? {
+        var parts: [String] = diets.map(\.rawValue).sorted()
+        if !allergens.isEmpty {
+            parts.append("Contains " + allergens.map(\.rawValue).sorted().joined(separator: ", ").lowercased())
+        } else if tagged {
+            parts.append("No allergens marked")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
 
     static func normalize(_ name: String) -> String {
         name
@@ -169,7 +280,7 @@ struct DishRank: Identifiable, Hashable, Sendable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    static func ranked(from rows: [DishRow], userID: UUID?, limit: Int) -> [DishRank] {
+    static func ranked(from rows: [DishRow], userID: UUID?, limit: Int, tags: [String: DishMarks] = [:]) -> [DishRank] {
         var buckets: [String: (title: String, votes: Int, mine: UUID?)] = [:]
         for dish in rows {
             let key = normalize(dish.name)
@@ -185,7 +296,17 @@ struct DishRank: Identifiable, Hashable, Sendable {
             buckets[key] = bucket
         }
         return buckets.values
-            .map { DishRank(name: $0.title, votes: $0.votes, myDishID: $0.mine) }
+            .map { item in
+                let mark = tags[DishRank.normalize(item.title)] ?? DishMarks()
+                return DishRank(
+                    name: item.title,
+                    votes: item.votes,
+                    myDishID: item.mine,
+                    diets: mark.diets,
+                    allergens: mark.allergens,
+                    tagged: mark.tagged
+                )
+            }
             .sorted { lhs, rhs in
                 if lhs.votes == rhs.votes {
                     return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending

@@ -587,6 +587,64 @@ enum Backend {
         }
     }
 
+
+    static func dishMarks(restaurantIDs: [UUID]) async -> [UUID: [String: DishMarks]] {
+        guard !restaurantIDs.isEmpty else { return [:] }
+        do {
+            let rows: [DishTagRow] = try await client
+                .from("dish_tags")
+                .select("restaurant_id, dish_name, diets, allergens")
+                .in("restaurant_id", values: restaurantIDs.map(\.uuidString))
+                .execute()
+                .value
+            var result: [UUID: [String: DishMarks]] = [:]
+            for row in rows {
+                let key = DishRank.normalize(row.dishName)
+                guard !key.isEmpty else { continue }
+                var marks = result[row.restaurantID]?[key] ?? DishMarks()
+                marks.tagged = true
+                marks.diets.formUnion(row.diets.compactMap(DietKind.init(storageKey:)))
+                marks.allergens.formUnion(row.allergens.compactMap(Allergen.init(storageKey:)))
+                var byName = result[row.restaurantID] ?? [:]
+                byName[key] = marks
+                result[row.restaurantID] = byName
+            }
+            return result
+        } catch {
+            return [:]
+        }
+    }
+
+    static func saveDishTags(
+        restaurantID: UUID,
+        dishName: String,
+        diets: Set<DietKind>,
+        allergens: Set<Allergen>
+    ) async throws {
+        guard let userID = await refreshSession()?.id else {
+            throw BackendError.notSignedIn
+        }
+        let key = DishRank.normalize(dishName)
+        guard !key.isEmpty, key.count <= 80 else {
+            throw BackendError.message("A dish name must be 1–80 characters.")
+        }
+        let payload = DishTagWrite(
+            restaurantID: restaurantID,
+            userID: userID,
+            dishName: key,
+            diets: diets.map(\.storageKey).sorted(),
+            allergens: allergens.map(\.storageKey).sorted()
+        )
+        do {
+            try await client
+                .from("dish_tags")
+                .upsert(payload, onConflict: "restaurant_id,user_id,dish_name", returning: .minimal)
+                .execute()
+        } catch {
+            throw map(error)
+        }
+    }
+
     static func dishPreviews(for places: [RestaurantPlace]) async -> [String: [DishRank]] {
         let keys = places.map(\.placeKey)
         guard !keys.isEmpty else { return [:] }
@@ -606,13 +664,19 @@ enum Backend {
                 .execute()
                 .value
             let userID = await refreshSession()?.id
+            let tagMap = await dishMarks(restaurantIDs: restaurants.map(\.id))
             var byRestaurant: [UUID: [DishRow]] = [:]
             for dish in dishes {
                 byRestaurant[dish.restaurantID, default: []].append(dish)
             }
             var result: [String: [DishRank]] = [:]
             for restaurant in restaurants {
-                let ranked = DishRank.ranked(from: byRestaurant[restaurant.id] ?? [], userID: userID, limit: 3)
+                let ranked = DishRank.ranked(
+                    from: byRestaurant[restaurant.id] ?? [],
+                    userID: userID,
+                    limit: 3,
+                    tags: tagMap[restaurant.id] ?? [:]
+                )
                 if !ranked.isEmpty {
                     result[restaurant.placeKey] = ranked
                 }
@@ -838,6 +902,37 @@ private struct FriendshipInsert: Encodable, Sendable {
 
 private struct FriendshipStatusWrite: Encodable, Sendable {
     let status: String
+}
+
+
+private struct DishTagRow: Decodable, Sendable {
+    let restaurantID: UUID
+    let dishName: String
+    let diets: [String]
+    let allergens: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case restaurantID = "restaurant_id"
+        case dishName = "dish_name"
+        case diets
+        case allergens
+    }
+}
+
+private struct DishTagWrite: Encodable, Sendable {
+    let restaurantID: UUID
+    let userID: UUID
+    let dishName: String
+    let diets: [String]
+    let allergens: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case restaurantID = "restaurant_id"
+        case userID = "user_id"
+        case dishName = "dish_name"
+        case diets
+        case allergens
+    }
 }
 
 private struct ReportInsert: Encodable, Sendable {

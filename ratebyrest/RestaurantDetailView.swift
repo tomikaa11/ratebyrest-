@@ -7,11 +7,19 @@ import UIKit
 struct RestaurantDetailView: View {
     @Environment(AppModel.self) private var model
     let place: RestaurantPlace
+    var diet: DietKind? = nil
+    var avoided: Set<Allergen> = []
 
     @State private var row: RestaurantRow?
     @State private var ratings: [RatingRow] = []
     @State private var dishes: [DishRow] = []
+    @State private var marks: [String: DishMarks] = [:]
     @State private var dishName = ""
+    @State private var newDiets: Set<DietKind> = []
+    @State private var newAllergens: Set<Allergen> = []
+    @State private var taggingDish: DishRank?
+    @State private var draftDiets: Set<DietKind> = []
+    @State private var draftAllergens: Set<Allergen> = []
     @State private var isWorking = false
     @State private var status: String?
     @State private var showAccount = false
@@ -32,7 +40,8 @@ struct RestaurantDetailView: View {
     }
 
     private var topDishes: [DishRank] {
-        DishRank.ranked(from: dishes, userID: model.userID, limit: 5)
+        let ranked = DishRank.ranked(from: dishes, userID: model.userID, limit: 5, tags: marks)
+        return FoodFilter.visibleDishes(ranked, diet: diet, avoiding: avoided)
     }
 
     private var maxVotes: Int {
@@ -75,6 +84,22 @@ struct RestaurantDetailView: View {
             Button("Offensive content") { Task { await sendReport("Offensive content") } }
             Button("Wrong information") { Task { await sendReport("Wrong information") } }
             Button("Cancel", role: .cancel) {}
+        }
+        .sheet(item: $taggingDish) { dish in
+            NavigationStack {
+                DishTagEditor(dishName: dish.name, diets: $draftDiets, allergens: $draftAllergens)
+                    .navigationTitle("Diet and allergens")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Cancel") { taggingDish = nil }
+                        }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Save") { Task { await saveTags(for: dish) } }
+                        }
+                    }
+            }
+            .presentationDetents([.medium, .large])
         }
         .alert("Notice", isPresented: Binding(
             get: { status != nil },
@@ -279,10 +304,10 @@ struct RestaurantDetailView: View {
                     Image(systemName: "fork.knife.circle")
                         .font(.system(size: 48))
                         .foregroundStyle(Theme.muted.opacity(0.6))
-                    Text("No voted dishes yet")
+                    Text(diet != nil || !avoided.isEmpty ? "No dish matches this filter" : "No voted dishes yet")
                         .font(.headline)
                         .foregroundStyle(Theme.ink)
-                    Text("Be the first to suggest the dish worth ordering.")
+                    Text(diet != nil || !avoided.isEmpty ? "Only dishes people tagged for this diet or without the avoided allergens are shown." : "Be the first to suggest the dish worth ordering.")
                         .font(.subheadline)
                         .foregroundStyle(Theme.muted)
                         .multilineTextAlignment(.center)
@@ -309,6 +334,15 @@ struct RestaurantDetailView: View {
                                 DishRank.normalize($0.name) == DishRank.normalize(dish.name)
                             }?.id
                             showReport = true
+                        },
+                        onTag: {
+                            guard model.isSignedIn else {
+                                showAccount = true
+                                return
+                            }
+                            draftDiets = dish.diets
+                            draftAllergens = dish.allergens
+                            taggingDish = dish
                         }
                     )
                 }
@@ -332,6 +366,7 @@ struct RestaurantDetailView: View {
                     }
                     .padding(14)
                     .background(Color(white: 0.95), in: RoundedRectangle(cornerRadius: 14))
+                    DishTagEditor(dishName: dishName.isEmpty ? "this dish" : dishName, diets: $newDiets, allergens: $newAllergens)
                     Button {
                         haptic(.medium)
                         Task { await addDish() }
@@ -436,11 +471,12 @@ struct RestaurantDetailView: View {
                 row = nil
                 ratings = []
                 dishes = []
+                marks = [:]
                 return
             }
             row = existing
             ratings = try await Backend.ratings(restaurantID: existing.id)
-            dishes = try await Backend.dishes(restaurantID: existing.id)
+            try await refreshDishes(restaurantID: existing.id)
         } catch let error as BackendError {
             if case .schemaMissing = error { return }
             status = error.localizedDescription
@@ -480,9 +516,43 @@ struct RestaurantDetailView: View {
             let saved = try await Backend.ensureRestaurant(place)
             row = saved
             try await Backend.addDish(restaurantID: saved.id, name: name)
+            if !newDiets.isEmpty || !newAllergens.isEmpty {
+                try await Backend.saveDishTags(
+                    restaurantID: saved.id,
+                    dishName: name,
+                    diets: newDiets,
+                    allergens: newAllergens
+                )
+            }
             dishName = ""
-            dishes = try await Backend.dishes(restaurantID: saved.id)
+            newDiets = []
+            newAllergens = []
+            try await refreshDishes(restaurantID: saved.id)
             await model.refreshTier()
+        } catch {
+            status = error.localizedDescription
+        }
+    }
+
+    private func refreshDishes(restaurantID: UUID) async throws {
+        dishes = try await Backend.dishes(restaurantID: restaurantID)
+        marks = await Backend.dishMarks(restaurantIDs: [restaurantID])[restaurantID] ?? [:]
+    }
+
+    private func saveTags(for dish: DishRank) async {
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            let saved = try await Backend.ensureRestaurant(place)
+            row = saved
+            try await Backend.saveDishTags(
+                restaurantID: saved.id,
+                dishName: dish.name,
+                diets: draftDiets,
+                allergens: draftAllergens
+            )
+            taggingDish = nil
+            try await refreshDishes(restaurantID: saved.id)
         } catch {
             status = error.localizedDescription
         }
@@ -526,7 +596,7 @@ struct RestaurantDetailView: View {
             } else {
                 try await Backend.addDish(restaurantID: saved.id, name: dish.name)
             }
-            dishes = try await Backend.dishes(restaurantID: saved.id)
+            try await refreshDishes(restaurantID: saved.id)
             voteOverride[key] = nil
             await model.refreshTier()
         } catch {
@@ -567,6 +637,7 @@ private struct ModernDishRow: View {
     let isBusy: Bool
     let onVote: () -> Void
     let onReport: () -> Void
+    let onTag: () -> Void
 
     private var isTopOne: Bool { rank == 1 }
 
@@ -604,6 +675,11 @@ private struct ModernDishRow: View {
                     Text(MenuEstimate.priceText(for: dish.name) + " · estimate")
                         .font(.caption2)
                         .foregroundStyle(Theme.muted)
+                    if let tagLine = dish.tagLine {
+                        Text(tagLine)
+                            .font(.caption2)
+                            .foregroundStyle(Theme.muted)
+                    }
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
                             Capsule()
@@ -638,6 +714,12 @@ private struct ModernDishRow: View {
             }
 
             HStack {
+                Button(action: onTag) {
+                    Label("Diet & allergens", systemImage: "leaf")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Theme.accent)
+                }
+                .buttonStyle(.plain)
                 Spacer()
                 Button(action: onReport) {
                     Label("Report dish", systemImage: "flag")
@@ -653,5 +735,61 @@ private struct ModernDishRow: View {
             RoundedRectangle(cornerRadius: 18)
                 .stroke(isTopOne ? Theme.accent.opacity(0.3) : Color(white: 0.92), lineWidth: 1)
         )
+    }
+}
+
+
+
+private struct DishTagEditor: View {
+    let dishName: String
+    @Binding var diets: Set<DietKind>
+    @Binding var allergens: Set<Allergen>
+
+    private let columns = [GridItem(.adaptive(minimum: 110), spacing: 8)]
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text(dishName)
+                    .font(.headline)
+                    .foregroundStyle(Theme.ink)
+                Text("Mark what fits. Other people use this for the diet and allergen filters. It is not a medical check.")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.muted)
+                Text("Diet")
+                    .font(.subheadline.weight(.bold))
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
+                    ForEach(DietKind.allCases) { item in
+                        tagChip(item.rawValue, selected: diets.contains(item)) {
+                            if diets.contains(item) { diets.remove(item) } else { diets.insert(item) }
+                        }
+                    }
+                }
+                Text("Contains allergen")
+                    .font(.subheadline.weight(.bold))
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
+                    ForEach(Allergen.allCases) { item in
+                        tagChip(item.rawValue, selected: allergens.contains(item)) {
+                            if allergens.contains(item) { allergens.remove(item) } else { allergens.insert(item) }
+                        }
+                    }
+                }
+            }
+            .padding(16)
+        }
+        .background(Theme.background)
+    }
+
+    private func tagChip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .background(selected ? Theme.accent : Color.white, in: Capsule())
+                .foregroundStyle(selected ? Color.white : Theme.ink)
+                .overlay(Capsule().stroke(selected ? Theme.accent : Theme.line, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
     }
 }

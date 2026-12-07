@@ -15,6 +15,8 @@ struct ExploreView: View {
     @State private var nearbyDishes: [String: [DishRank]] = [:]
     @State private var loadingNearby = false
     @State private var selectedCategory: CuisineCategory = .all
+    @State private var selectedDiet: DietKind?
+    @State private var avoidedAllergens: Set<Allergen> = []
     @State private var decidePick: DecidePick?
 
     private var selectedCity: City? {
@@ -46,14 +48,30 @@ struct ExploreView: View {
                 return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
             }
         }
+        .filter { place in
+            FoodFilter.matches(
+                place: place,
+                dishes: nearbyDishes[place.placeKey] ?? [],
+                diet: selectedDiet,
+                avoiding: avoidedAllergens
+            )
+        }
     }
 
     private var trendingPicks: [DailyPick] {
-        let places = rankedNearby.isEmpty && selectedCategory != .all ? nearby : rankedNearby
-        return Array(places.prefix(8)).map { place in
-            MenuEstimate.pick(
+        let places = rankedNearby.isEmpty && selectedCategory != .all && selectedDiet == nil && avoidedAllergens.isEmpty ? nearby : rankedNearby
+        return Array(places.prefix(8)).compactMap { place in
+            let dishes = FoodFilter.visibleDishes(
+                nearbyDishes[place.placeKey] ?? [],
+                diet: selectedDiet,
+                avoiding: avoidedAllergens
+            )
+            if (selectedDiet != nil || !avoidedAllergens.isEmpty) && dishes.isEmpty {
+                return nil
+            }
+            return MenuEstimate.pick(
                 place: place,
-                dishes: nearbyDishes[place.placeKey] ?? [],
+                dishes: dishes,
                 stats: nearbyStats[place.placeKey]
             )
         }
@@ -111,6 +129,8 @@ struct ExploreView: View {
                         }
                     }
 
+                    FoodFilterBar(diet: $selectedDiet, avoided: $avoidedAllergens)
+
                     if !trendingPicks.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("Trending")
@@ -146,13 +166,13 @@ struct ExploreView: View {
                         if loadingNearby && nearby.isEmpty {
                             ProgressView("Looking up restaurants…")
                         } else if rankedNearby.isEmpty {
-                            Text(selectedCategory == .all ? "Nothing nearby right now." : "No \(selectedCategory.rawValue) places nearby.")
+                            Text(homeEmptyText)
                                 .font(.subheadline)
                                 .foregroundStyle(Theme.muted)
                         } else {
                             ForEach(rankedNearby.prefix(4), id: \.id) { place in
                                 Button {
-                                    path.append(place)
+                                    path.append(PlaceRoute(place: place, diet: selectedDiet, avoided: avoidedAllergens))
                                 } label: {
                                     HomeRestaurantRow(
                                         place: place,
@@ -229,7 +249,10 @@ struct ExploreView: View {
                 CityRestaurantsView(city: city, path: $path)
             }
             .navigationDestination(for: RestaurantPlace.self) { place in
-                RestaurantDetailView(place: place)
+                RestaurantDetailView(place: place, diet: selectedDiet, avoided: avoidedAllergens)
+            }
+            .navigationDestination(for: PlaceRoute.self) { route in
+                RestaurantDetailView(place: route.place, diet: route.diet, avoided: route.avoided)
             }
             .onAppear {
                 if selectedCityName.isEmpty {
@@ -260,7 +283,7 @@ struct ExploreView: View {
                     onSelectPlace: { place in
                         decidePick = nil
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                            path.append(place)
+                            path.append(PlaceRoute(place: place, diet: selectedDiet, avoided: avoidedAllergens))
                         }
                     },
                     onReroll: { rerollDecide() }
@@ -277,6 +300,13 @@ struct ExploreView: View {
                 Text(message ?? "")
             }
         }
+    }
+
+    private var homeEmptyText: String {
+        if selectedDiet != nil || !avoidedAllergens.isEmpty {
+            return "Nothing matches this diet or allergen filter."
+        }
+        return selectedCategory == .all ? "Nothing nearby right now." : "No \(selectedCategory.rawValue) places nearby."
     }
 
     private func decide() async {
@@ -523,12 +553,20 @@ struct CityRestaurantsView: View {
     @State private var locator = LocationHelper()
     @State private var query = ""
     @State private var selectedCategory: CuisineCategory = .all
+    @State private var selectedDiet: DietKind?
+    @State private var avoidedAllergens: Set<Allergen> = []
 
     private var visiblePlaces: [RankedPlace] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return rankedPlaces.filter { item in
             let matchesQuery = trimmed.isEmpty || item.place.name.localizedStandardContains(trimmed)
-            return matchesQuery && selectedCategory.matches(place: item.place)
+            let food = FoodFilter.matches(
+                place: item.place,
+                dishes: dishPreviews[item.place.placeKey] ?? [],
+                diet: selectedDiet,
+                avoiding: avoidedAllergens
+            )
+            return matchesQuery && selectedCategory.matches(place: item.place) && food
         }
     }
 
@@ -564,6 +602,8 @@ struct CityRestaurantsView: View {
                         }
                     }
 
+                    FoodFilterBar(diet: $selectedDiet, avoided: $avoidedAllergens)
+
                     if isLoading && places.isEmpty {
                         ProgressView("Looking up restaurants…")
                             .frame(maxWidth: .infinity)
@@ -574,19 +614,24 @@ struct CityRestaurantsView: View {
                             Button("Try again") { Task { await load() } }
                         }
                     } else if visiblePlaces.isEmpty {
-                        Text(places.isEmpty ? "No restaurants in this area." : "No \(selectedCategory.rawValue) restaurants.")
+                        Text(cityEmptyText)
                             .foregroundStyle(Theme.muted)
                     } else {
                         ForEach(visiblePlaces) { item in
                             Button {
-                                path.append(item.place)
+                                path.append(PlaceRoute(place: item.place, diet: selectedDiet, avoided: avoidedAllergens))
                             } label: {
                                 RestaurantCard(
                                     place: item.place,
                                     rank: item.rank,
                                     stats: stats[item.place.placeKey],
-                                    dishes: dishPreviews[item.place.placeKey] ?? [],
-                                    distance: distanceText(to: item.place)
+                                    dishes: FoodFilter.visibleDishes(
+                                        dishPreviews[item.place.placeKey] ?? [],
+                                        diet: selectedDiet,
+                                        avoiding: avoidedAllergens
+                                    ),
+                                    distance: distanceText(to: item.place),
+                                    allowEstimate: selectedDiet == nil && avoidedAllergens.isEmpty
                                 )
                             }
                             .buttonStyle(.plain)
@@ -635,7 +680,7 @@ struct CityRestaurantsView: View {
                 onSelectPlace: { place in
                     decidePick = nil
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                        path.append(place)
+                        path.append(PlaceRoute(place: place, diet: selectedDiet, avoided: avoidedAllergens))
                     }
                 },
                 onReroll: { rerollCityDecide() }
@@ -682,6 +727,14 @@ struct CityRestaurantsView: View {
         return (count * stats.average + priorWeight * priorAverage) / (count + priorWeight)
     }
 
+    private var cityEmptyText: String {
+        if places.isEmpty { return "No restaurants in this area." }
+        if selectedDiet != nil || !avoidedAllergens.isEmpty {
+            return "Nothing matches this diet or allergen filter."
+        }
+        return "No \(selectedCategory.rawValue) restaurants."
+    }
+
     private func decideInCity() {
         let candidates = visiblePlaces.map(\.place)
         guard let pick = DecideDraw.pick(
@@ -715,7 +768,7 @@ struct CityRestaurantsView: View {
               let place = rankedPlaces.first?.place
         else { return }
         didOpenDebugRestaurant = true
-        path.append(place)
+        path.append(PlaceRoute(place: place, diet: selectedDiet, avoided: avoidedAllergens))
         #endif
     }
 
@@ -761,12 +814,63 @@ struct CityRestaurantsView: View {
     }
 }
 
+private struct FoodFilterBar: View {
+    @Binding var diet: DietKind?
+    @Binding var avoided: Set<Allergen>
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    filterChip("All diets", selected: diet == nil) { diet = nil }
+                    ForEach(DietKind.allCases) { item in
+                        filterChip(item.rawValue, selected: diet == item) { diet = item }
+                    }
+                }
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    Text("Avoid")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(Theme.muted)
+                    ForEach(Allergen.allCases) { item in
+                        filterChip(item.rawValue, selected: avoided.contains(item)) {
+                            if avoided.contains(item) {
+                                avoided.remove(item)
+                            } else {
+                                avoided.insert(item)
+                            }
+                        }
+                    }
+                }
+            }
+            Text("Diet uses community tags and place names. Allergen filters only show dishes people marked. This is not a medical check.")
+                .font(.caption2)
+                .foregroundStyle(Theme.muted)
+        }
+    }
+
+    private func filterChip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(selected ? Theme.accent : Color.white, in: Capsule())
+                .foregroundStyle(selected ? Color.white : Theme.ink)
+                .overlay(Capsule().stroke(selected ? Theme.accent : Theme.line, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 private struct RestaurantCard: View {
     let place: RestaurantPlace
     let rank: Int?
     let stats: RestaurantStats?
     let dishes: [DishRank]
     let distance: String?
+    var allowEstimate = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -789,7 +893,12 @@ private struct RestaurantCard: View {
             Text("Top dishes here")
                 .font(.caption)
                 .foregroundStyle(Theme.muted)
-            let shown = dishes.isEmpty ? [DishRank(name: MenuEstimate.signatureDish(for: place), votes: 0, myDishID: nil)] : dishes
+            let shown = dishes.isEmpty && allowEstimate ? [DishRank(name: MenuEstimate.signatureDish(for: place), votes: 0, myDishID: nil)] : dishes
+            if shown.isEmpty {
+                Text("No tagged dish for this filter.")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.muted)
+            }
             ForEach(Array(shown.enumerated()), id: \.element.id) { index, dish in
                 HStack(spacing: 10) {
                     Text("\(index + 1)")
@@ -807,6 +916,12 @@ private struct RestaurantCard: View {
                         Text(MenuEstimate.priceText(for: dish.name))
                             .font(.caption)
                             .foregroundStyle(Theme.muted)
+                        if let tagLine = dish.tagLine {
+                            Text(tagLine)
+                                .font(.caption2)
+                                .foregroundStyle(Theme.muted)
+                                .lineLimit(2)
+                        }
                     }
                     Spacer(minLength: 8)
                     Text(dish.votes == 0 ? "new" : "\(dish.votes)")

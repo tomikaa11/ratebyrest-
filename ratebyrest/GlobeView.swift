@@ -152,6 +152,9 @@ struct GlobeView: View {
             .navigationDestination(for: RestaurantPlace.self) { place in
                 RestaurantDetailView(place: place)
             }
+            .navigationDestination(for: PlaceRoute.self) { route in
+                RestaurantDetailView(place: route.place, diet: route.diet, avoided: route.avoided)
+            }
             .onChange(of: model.countryCode) { _, _ in
                 withAnimation {
                     selectedCity = nil

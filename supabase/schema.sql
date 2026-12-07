@@ -290,3 +290,34 @@ $$;
 
 revoke all on function public.search_friend(text) from public;
 grant execute on function public.search_friend(text) to authenticated;
+
+
+-- Diet and allergen tags on dishes. People mark them; filters do not guess safety.
+
+create table if not exists public.dish_tags (
+  restaurant_id uuid not null references public.restaurants (id) on delete cascade,
+  user_id uuid not null references auth.users (id) on delete cascade,
+  dish_name text not null check (char_length(btrim(dish_name)) between 1 and 80),
+  diets text[] not null default '{}',
+  allergens text[] not null default '{}',
+  primary key (restaurant_id, user_id, dish_name)
+);
+
+alter table public.dish_tags enable row level security;
+
+grant select on public.dish_tags to anon, authenticated;
+grant insert, update, delete on public.dish_tags to authenticated;
+
+drop policy if exists "dish tags readable" on public.dish_tags;
+drop policy if exists "dish tags insert own" on public.dish_tags;
+drop policy if exists "dish tags update own" on public.dish_tags;
+drop policy if exists "dish tags delete own" on public.dish_tags;
+create policy "dish tags readable" on public.dish_tags
+  for select using (true);
+create policy "dish tags insert own" on public.dish_tags
+  for insert to authenticated with check (auth.uid() = user_id);
+create policy "dish tags update own" on public.dish_tags
+  for update to authenticated
+  using (auth.uid() = user_id) with check (auth.uid() = user_id);
+create policy "dish tags delete own" on public.dish_tags
+  for delete to authenticated using (auth.uid() = user_id);
