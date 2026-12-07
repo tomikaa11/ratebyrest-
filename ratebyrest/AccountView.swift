@@ -173,7 +173,7 @@ struct AccountView: View {
                     unlocked: model.tier.canAddDish
                 )
                 unlockRow(
-                    title: "Add your own restaurant",
+                    title: "Add a missing restaurant",
                     status: model.tier.canAddRestaurant ? "Unlocked at level 4" : "Locked until level 4",
                     unlocked: model.tier.canAddRestaurant
                 )

@@ -550,15 +550,9 @@ enum Backend {
     }
 
     static func stats(for places: [RestaurantPlace]) async -> [String: RestaurantStats] {
-        let keys = places.map(\.placeKey)
-        guard !keys.isEmpty else { return [:] }
+        guard !places.isEmpty else { return [:] }
         do {
-            let restaurants: [RestaurantRow] = try await client
-                .from("restaurants")
-                .select()
-                .in("place_key", values: keys)
-                .execute()
-                .value
+            let restaurants = try await savedRestaurants(matching: places)
             guard !restaurants.isEmpty else { return [:] }
             let ids = restaurants.map(\.id.uuidString)
             let ratings: [RatingRow] = try await client
@@ -646,15 +640,9 @@ enum Backend {
     }
 
     static func dishPreviews(for places: [RestaurantPlace]) async -> [String: [DishRank]] {
-        let keys = places.map(\.placeKey)
-        guard !keys.isEmpty else { return [:] }
+        guard !places.isEmpty else { return [:] }
         do {
-            let restaurants: [RestaurantRow] = try await client
-                .from("restaurants")
-                .select()
-                .in("place_key", values: keys)
-                .execute()
-                .value
+            let restaurants = try await savedRestaurants(matching: places)
             guard !restaurants.isEmpty else { return [:] }
             let ids = restaurants.map(\.id.uuidString)
             let dishes: [DishRow] = try await client
@@ -685,6 +673,33 @@ enum Backend {
         } catch {
             return [:]
         }
+    }
+
+    /// City lists can hold hundreds of OpenStreetMap places. Ratings live on the few
+    /// rows already saved, so this reads that city instead of sending every place key.
+    private static func savedRestaurants(matching places: [RestaurantPlace]) async throws -> [RestaurantRow] {
+        guard let first = places.first else { return [] }
+        let sameCity = places.allSatisfy { $0.city == first.city && $0.countryCode == first.countryCode }
+        let rows: [RestaurantRow]
+        if sameCity {
+            rows = try await client
+                .from("restaurants")
+                .select()
+                .eq("city", value: first.city)
+                .eq("country_code", value: first.countryCode)
+                .limit(1000)
+                .execute()
+                .value
+        } else {
+            rows = try await client
+                .from("restaurants")
+                .select()
+                .in("place_key", values: places.map(\.placeKey))
+                .execute()
+                .value
+        }
+        let keys = Set(places.map(\.placeKey))
+        return rows.filter { keys.contains($0.placeKey) }
     }
 
     private static func map(_ error: Error) -> Error {

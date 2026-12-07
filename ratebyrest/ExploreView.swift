@@ -263,7 +263,7 @@ struct ExploreView: View {
             .onChange(of: model.countryCode) { _, _ in
                 selectedCityName = model.country.cities.first?.name ?? ""
             }
-            .task(id: "\(selectedCity?.id ?? "")|\(selectedCategory.rawValue)") { await loadNearby() }
+            .task(id: selectedCity?.id) { await loadNearby() }
             .sheet(isPresented: $showAccount) {
                 NavigationStack {
                     AccountView()
@@ -357,11 +357,7 @@ struct ExploreView: View {
                 category: category
             )
             let saved = (try? await Backend.places(city: city.name, countryCode: model.country.code)) ?? []
-            var merged = found
-            let keys = Set(found.map(\.placeKey))
-            for place in saved where !keys.contains(place.placeKey) && category.matches(place: place) {
-                merged.append(place)
-            }
+            let merged = RestaurantSearch.merge(found: found, saved: saved)
             guard category == selectedCategory else { return }
             nearby = merged
             async let loadedStats = Backend.stats(for: merged)
@@ -573,7 +569,7 @@ struct CityRestaurantsView: View {
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                LazyVStack(alignment: .leading, spacing: 16) {
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass")
                             .foregroundStyle(Theme.muted)
@@ -639,12 +635,19 @@ struct CityRestaurantsView: View {
                     }
 
                     if model.tier.canAddRestaurant {
-                        Button("Add a restaurant") { showAdd = true }
+                        Button("Add a missing restaurant") { showAdd = true }
                             .font(.subheadline.weight(.semibold))
                     } else if model.isSignedIn {
-                        Text("You can add your own restaurant at level 4.")
+                        Text("You can add a missing restaurant at level 4.")
                             .font(.footnote)
                             .foregroundStyle(Theme.muted)
+                    }
+
+                    if places.contains(where: { $0.placeKey.hasPrefix("osm:") }) {
+                        Text("Places © OpenStreetMap contributors")
+                            .font(.caption2)
+                            .foregroundStyle(Theme.muted)
+                            .padding(.top, 4)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -673,7 +676,7 @@ struct CityRestaurantsView: View {
         .background(Theme.background)
         .navigationTitle(city.name)
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: "\(city.id)|\(selectedCategory.rawValue)") { await load() }
+        .task(id: city.id) { await load() }
         .sheet(item: $decidePick) { pick in
             DecideResultSheet(
                 pick: pick,
@@ -796,11 +799,7 @@ struct CityRestaurantsView: View {
                 category: selectedCategory
             )
             let saved = (try? await Backend.places(city: city.name, countryCode: model.country.code)) ?? []
-            var merged = found
-            let keys = Set(found.map(\.placeKey))
-            for place in saved where !keys.contains(place.placeKey) {
-                merged.append(place)
-            }
+            let merged = RestaurantSearch.merge(found: found, saved: saved)
             places = merged
             async let loadedStats = Backend.stats(for: merged)
             async let loadedDishes = Backend.dishPreviews(for: merged)
@@ -981,58 +980,113 @@ private struct AddRestaurantSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
-    @State private var address = ""
-    @State private var isSaving = false
+    @State private var results: [RestaurantPlace] = []
+    @State private var isSearching = false
+    @State private var savingKey: String?
     @State private var errorMessage: String?
 
     var body: some View {
         NavigationStack {
-            Form {
-                TextField("Restaurant name", text: $name)
-                TextField("Address", text: $address)
-                Text("\(city.name), \(country.name)")
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Pick a real place in \(city.name). A name on its own is not saved.")
+                    .font(.subheadline)
                     .foregroundStyle(Theme.muted)
+                TextField("Search restaurants", text: $name)
+                    .textInputAutocapitalization(.words)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(Color(white: 0.94), in: Capsule())
                 if let errorMessage {
                     Text(errorMessage)
                         .font(.footnote)
                         .foregroundStyle(Theme.accent)
                 }
+                if isSearching {
+                    ProgressView("Looking up places…")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else if results.isEmpty && name.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2 {
+                    Text("No restaurant found with that name in \(city.name).")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.muted)
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(results) { place in
+                                Button {
+                                    Task { await save(place) }
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(place.name)
+                                            .font(.body.weight(.semibold))
+                                            .foregroundStyle(Theme.ink)
+                                        Text(place.address)
+                                            .font(.caption)
+                                            .foregroundStyle(Theme.muted)
+                                            .lineLimit(2)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(12)
+                                    .background(Color.white, in: RoundedRectangle(cornerRadius: 14))
+                                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.line, lineWidth: 1))
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(savingKey != nil)
+                            }
+                        }
+                    }
+                }
+                Spacer(minLength: 0)
+                if PlaceCoverage.isEurope(city.countryCode) {
+                    Text("Search © OpenStreetMap contributors")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.muted)
+                }
             }
-            .navigationTitle("New restaurant")
+            .padding(16)
+            .background(Theme.background)
+            .navigationTitle("Add a restaurant")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(isSaving ? "Saving…" : "Save") {
-                        Task { await save() }
-                    }
-                    .disabled(isSaving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
+            }
+            .task(id: name) {
+                await lookup()
             }
         }
     }
 
-    private func save() async {
+    private func lookup() async {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        isSaving = true
-        defer { isSaving = false }
-        let place = RestaurantPlace(
-            placeKey: "manual|" + RestaurantPlace.makeKey(
-                name: trimmed,
-                latitude: city.latitude,
-                longitude: city.longitude
-            ),
-            name: trimmed,
-            address: address.trimmingCharacters(in: .whitespacesAndNewlines),
-            city: city.name,
-            countryCode: country.code,
-            countryName: country.name,
-            latitude: city.latitude,
-            longitude: city.longitude
-        )
+        guard trimmed.count >= 2 else {
+            results = []
+            errorMessage = nil
+            return
+        }
+        try? await Task.sleep(nanoseconds: 450_000_000)
+        guard !Task.isCancelled else { return }
+        isSearching = true
+        defer {
+            if !Task.isCancelled {
+                isSearching = false
+            }
+        }
+        do {
+            let found = try await RestaurantSearch.lookup(query: trimmed, city: city, countryName: country.name)
+            guard !Task.isCancelled, name.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed else { return }
+            results = found
+            errorMessage = nil
+        } catch {
+            guard !Task.isCancelled else { return }
+            results = []
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func save(_ place: RestaurantPlace) async {
+        savingKey = place.placeKey
+        defer { savingKey = nil }
         do {
             _ = try await Backend.ensureRestaurant(place)
             onSave(place)

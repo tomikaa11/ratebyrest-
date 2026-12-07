@@ -179,11 +179,7 @@ struct GlobeView: View {
         do {
             let found = try await RestaurantSearch.search(city: city, countryName: model.country.name)
             let saved = (try? await Backend.places(city: city.name, countryCode: city.countryCode)) ?? []
-            var merged = found
-            let keys = Set(found.map(\.placeKey))
-            for place in saved where !keys.contains(place.placeKey) {
-                merged.append(place)
-            }
+            let merged = RestaurantSearch.merge(found: found, saved: saved)
             cityPlacesCount = merged.count
             let loadedStats = await Backend.stats(for: merged)
             let rated = loadedStats.values.filter { $0.count > 0 }
