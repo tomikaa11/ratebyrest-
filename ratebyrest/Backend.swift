@@ -51,9 +51,61 @@ enum Backend {
     }
 
     /// Igaz, ha a fiók azonnal használható. Hamis, ha előbb meg kell erősíteni az e-mailt.
-    static func signUp(email: String, password: String) async throws -> Bool {
-        let response = try await client.auth.signUp(email: email, password: password)
-        return response.session != nil
+    static func signUp(
+        email: String,
+        password: String,
+        username rawUsername: String,
+        firstName rawFirstName: String,
+        lastName rawLastName: String,
+        birthDate: Date
+    ) async throws -> Bool {
+        guard let username = normalizedUsername(rawUsername) else {
+            throw BackendError.message("Use 3–20 letters, numbers, or underscores.")
+        }
+        guard let firstName = normalizedPersonName(rawFirstName) else {
+            throw BackendError.message("Enter your first name.")
+        }
+        guard let lastName = normalizedPersonName(rawLastName) else {
+            throw BackendError.message("Enter your last name.")
+        }
+        guard let birthISO = birthDateISO(birthDate) else {
+            throw BackendError.message("Enter a valid date of birth.")
+        }
+
+        let response: AuthResponse
+        do {
+            response = try await client.auth.signUp(
+                email: email,
+                password: password,
+                data: [
+                    "username": .string(username),
+                    "first_name": .string(firstName),
+                    "last_name": .string(lastName),
+                    "birth_date": .string(birthISO)
+                ]
+            )
+        } catch {
+            throw friendlySignUp(error)
+        }
+
+        guard let session = response.session else { return false }
+        do {
+            try await upsertRegistration(
+                userID: session.user.id,
+                username: username,
+                firstName: firstName,
+                lastName: lastName,
+                birthDate: birthISO
+            )
+        } catch {
+            let existing = try? await fetchOwnProfile(userID: session.user.id)
+            if existing?.username == username {
+                return true
+            }
+            try? await client.auth.signOut()
+            throw error
+        }
+        return true
     }
 
     static func signOut() async throws {
@@ -369,6 +421,9 @@ enum Backend {
 
     struct FriendSnapshot: Sendable {
         var username: String?
+        var firstName: String?
+        var lastName: String?
+        var birthDate: String?
         var links: [FriendLink]
     }
 
@@ -381,18 +436,41 @@ enum Backend {
         return allowed ? value : nil
     }
 
+    static func normalizedPersonName(_ raw: String) -> String? {
+        let value = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+        guard (1...40).contains(value.count), let first = value.first, first.isLetter else { return nil }
+        let allowed = value.allSatisfy { character in
+            character.isLetter || character == " " || character == "-" || character == "'" || character == "’"
+        }
+        return allowed ? value : nil
+    }
+
+    static func birthDateISO(_ date: Date) -> String? {
+        let parts = Calendar.current.dateComponents([.year, .month, .day], from: date)
+        guard let year = parts.year, let month = parts.month, let day = parts.day else { return nil }
+        guard isValidBirthDate(year: year, month: month, day: day) else { return nil }
+        return String(format: "%04d-%02d-%02d", year, month, day)
+    }
+
     static func fetchFriends() async throws -> FriendSnapshot {
         guard let userID = await refreshSession()?.id else {
             throw BackendError.notSignedIn
         }
         do {
-            let mine: [ProfileRow] = try await client
-                .from("profiles")
-                .select("user_id, username")
-                .eq("user_id", value: userID.uuidString)
-                .limit(1)
-                .execute()
-                .value
+            var own = try await fetchOwnProfile(userID: userID)
+            if own == nil, let pending = await registrationFromMetadata(userID: userID) {
+                try? await upsertRegistration(
+                    userID: userID,
+                    username: pending.username,
+                    firstName: pending.firstName,
+                    lastName: pending.lastName,
+                    birthDate: pending.birthDate
+                )
+                own = try? await fetchOwnProfile(userID: userID)
+            }
             let rows: [FriendshipRow] = try await client
                 .from("friendships")
                 .select("id, requester_id, addressee_id, status")
@@ -428,7 +506,13 @@ enum Backend {
                 if lhs.status != rhs.status { return lhs.status == .accepted }
                 return lhs.username.localizedStandardCompare(rhs.username) == .orderedAscending
             }
-            return FriendSnapshot(username: mine.first?.username, links: links)
+            return FriendSnapshot(
+                username: own?.username,
+                firstName: own?.firstName,
+                lastName: own?.lastName,
+                birthDate: own?.birthDate,
+                links: links
+            )
         } catch {
             throw map(error)
         }
@@ -716,6 +800,131 @@ enum Backend {
             || text.contains("could not find the table")
             || text.contains("does not exist")
     }
+
+    private static func isMissingColumn(_ error: Error) -> Bool {
+        let text = String(describing: error).lowercased()
+        let mentionsColumn = text.contains("column")
+        return text.contains("pgrst204")
+            || (mentionsColumn && text.contains("does not exist"))
+            || (mentionsColumn && text.contains("schema cache"))
+            || (mentionsColumn && text.contains("could not find"))
+    }
+
+    private static func isValidBirthDate(year: Int, month: Int, day: Int) -> Bool {
+        let calendar = Calendar.current
+        var parts = DateComponents()
+        parts.year = year
+        parts.month = month
+        parts.day = day
+        guard let date = calendar.date(from: parts) else { return false }
+        let back = calendar.dateComponents([.year, .month, .day], from: date)
+        guard back.year == year, back.month == month, back.day == day else { return false }
+        let todayParts = calendar.dateComponents([.year, .month, .day], from: Date())
+        guard let today = calendar.date(from: todayParts), date < today else { return false }
+        guard let oldest = calendar.date(byAdding: .year, value: -120, to: today) else { return false }
+        return date >= oldest
+    }
+
+    private static func isValidBirthISO(_ iso: String) -> Bool {
+        let pieces = iso.split(separator: "-")
+        guard pieces.count == 3,
+              pieces[0].count == 4,
+              let year = Int(pieces[0]),
+              let month = Int(pieces[1]),
+              let day = Int(pieces[2]) else { return false }
+        return isValidBirthDate(year: year, month: month, day: day)
+    }
+
+    private static func fetchOwnProfile(userID: UUID) async throws -> ProfileRow? {
+        do {
+            let rows: [ProfileRow] = try await client
+                .from("profiles")
+                .select("user_id, username, first_name, last_name, birth_date")
+                .eq("user_id", value: userID.uuidString)
+                .limit(1)
+                .execute()
+                .value
+            return rows.first
+        } catch {
+            guard isMissingColumn(error) else { throw error }
+            let rows: [ProfileRow] = try await client
+                .from("profiles")
+                .select("user_id, username")
+                .eq("user_id", value: userID.uuidString)
+                .limit(1)
+                .execute()
+                .value
+            return rows.first
+        }
+    }
+
+    private static func registrationFromMetadata(userID: UUID) async -> (username: String, firstName: String, lastName: String, birthDate: String)? {
+        guard let session = try? await client.auth.session, session.user.id == userID else { return nil }
+        let meta = session.user.userMetadata
+        guard
+            let username = meta["username"]?.stringValue.flatMap(normalizedUsername),
+            let firstName = meta["first_name"]?.stringValue.flatMap(normalizedPersonName),
+            let lastName = meta["last_name"]?.stringValue.flatMap(normalizedPersonName),
+            let birthDate = meta["birth_date"]?.stringValue,
+            isValidBirthISO(birthDate)
+        else { return nil }
+        return (username, firstName, lastName, birthDate)
+    }
+
+    private static func upsertRegistration(
+        userID: UUID,
+        username: String,
+        firstName: String,
+        lastName: String,
+        birthDate: String
+    ) async throws {
+        let payload = RegistrationProfileWrite(
+            userID: userID,
+            username: username,
+            firstName: firstName,
+            lastName: lastName,
+            birthDate: birthDate
+        )
+        do {
+            try await client
+                .from("profiles")
+                .upsert(payload, onConflict: "user_id", returning: .minimal)
+                .execute()
+        } catch {
+            let text = String(describing: error).lowercased()
+            if text.contains("duplicate") || text.contains("23505") || text.contains("profiles_username") {
+                throw BackendError.message("That username is already taken.")
+            }
+            if isMissingColumn(error) || isMissingSchema(error) {
+                throw BackendError.message("Run the latest supabase/schema.sql in the SQL Editor, then sign in.")
+            }
+            throw map(error)
+        }
+    }
+
+    private static func friendlySignUp(_ error: Error) -> Error {
+        if error is BackendError { return error }
+        let text = (String(describing: error) + " " + error.localizedDescription).lowercased()
+        if text.contains("already registered") || text.contains("user already") {
+            return BackendError.message("An account with this email already exists. Sign in instead.")
+        }
+        if text.contains("username is already taken") || text.contains("profiles_username") {
+            return BackendError.message("That username is already taken.")
+        }
+        if text.contains("date of birth") {
+            return BackendError.message("Enter a valid date of birth.")
+        }
+        if text.contains("first name") {
+            return BackendError.message("Enter your first name.")
+        }
+        if text.contains("last name") {
+            return BackendError.message("Enter your last name.")
+        }
+        if text.contains("3–20") || text.contains("3-20") {
+            return BackendError.message("Use 3–20 letters, numbers, or underscores.")
+        }
+        return error
+    }
 }
 
 private struct IdRow: Decodable, Sendable {
@@ -868,10 +1077,32 @@ private struct DishInsert: Encodable, Sendable {
 private struct ProfileRow: Decodable, Sendable {
     let userID: UUID
     let username: String
+    let firstName: String?
+    let lastName: String?
+    let birthDate: String?
 
     enum CodingKeys: String, CodingKey {
         case userID = "user_id"
         case username
+        case firstName = "first_name"
+        case lastName = "last_name"
+        case birthDate = "birth_date"
+    }
+}
+
+private struct RegistrationProfileWrite: Encodable, Sendable {
+    let userID: UUID
+    let username: String
+    let firstName: String
+    let lastName: String
+    let birthDate: String
+
+    enum CodingKeys: String, CodingKey {
+        case userID = "user_id"
+        case username
+        case firstName = "first_name"
+        case lastName = "last_name"
+        case birthDate = "birth_date"
     }
 }
 

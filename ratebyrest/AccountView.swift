@@ -6,6 +6,10 @@ struct AccountView: View {
     @Environment(\.isPresented) private var isPresented
 
     @State private var isSignUp = false
+    @State private var firstName = ""
+    @State private var lastName = ""
+    @State private var username = ""
+    @State private var birthDate = Calendar.current.date(byAdding: .year, value: -18, to: Date()) ?? Date()
     @State private var email = ""
     @State private var password = ""
     @State private var showPassword = false
@@ -88,10 +92,26 @@ struct AccountView: View {
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(model.userEmail ?? "Signed in")
+                Text(model.profileName ?? model.userEmail ?? "Signed in")
                     .font(.headline)
                     .foregroundStyle(Theme.ink)
                     .lineLimit(1)
+                if model.profileName != nil, let email = model.userEmail {
+                    Text(email)
+                        .font(.caption)
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(1)
+                }
+                if let username = model.username {
+                    Text("@\(username)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.accent)
+                }
+                if let born = formattedBirthDate {
+                    Text("Born \(born)")
+                        .font(.caption)
+                        .foregroundStyle(Theme.muted)
+                }
                 HStack(spacing: 6) {
                     Circle()
                         .fill(Color.green)
@@ -397,7 +417,7 @@ struct AccountView: View {
     }
 
     private var dataPrivacyNote: some View {
-        Text("Your ratings, dishes, favorites, friends, and level are stored on your account. Your location is only used for directions and is not saved.")
+        Text("Your name, date of birth, ratings, dishes, favorites, friends, and level are stored on your account. Your location is only used for directions and is not saved.")
             .font(.caption2)
             .foregroundStyle(Theme.muted)
             .multilineTextAlignment(.center)
@@ -496,6 +516,33 @@ struct AccountView: View {
             .pickerStyle(.segmented)
 
             VStack(spacing: 12) {
+                if isSignUp {
+                    entryField(icon: "person.fill", placeholder: "First name", text: $firstName, contentType: .givenName)
+                    entryField(icon: "person.fill", placeholder: "Last name", text: $lastName, contentType: .familyName)
+                    entryField(
+                        icon: "at",
+                        placeholder: "Username",
+                        text: $username,
+                        contentType: .username,
+                        capitalization: .never
+                    )
+                    statusLine(
+                        ok: Backend.normalizedUsername(username) != nil,
+                        text: "3–20 letters, numbers, or underscores"
+                    )
+                    DatePicker(
+                        "Date of birth",
+                        selection: $birthDate,
+                        in: birthDateRange,
+                        displayedComponents: .date
+                    )
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.ink)
+                    .padding(14)
+                    .background(Theme.peach)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+
                 HStack(spacing: 12) {
                     Image(systemName: "envelope.fill")
                         .foregroundStyle(Theme.muted)
@@ -536,15 +583,7 @@ struct AccountView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 12))
 
                 if isSignUp {
-                    HStack {
-                        Image(systemName: password.count >= 6 ? "checkmark.circle.fill" : "info.circle")
-                            .font(.caption2)
-                            .foregroundStyle(password.count >= 6 ? Color.green : Theme.muted)
-                        Text("Use at least 6 characters")
-                            .font(.caption2)
-                            .foregroundStyle(password.count >= 6 ? Color.green : Theme.muted)
-                        Spacer()
-                    }
+                    statusLine(ok: password.count >= 6, text: "Use at least 6 characters")
                 }
             }
 
@@ -586,8 +625,65 @@ struct AccountView: View {
     }
 
     private var avatarMonogram: String {
-        guard let email = model.userEmail, let first = email.first else { return "W" }
+        let source = model.profileName ?? model.userEmail
+        guard let source, let first = source.first else { return "W" }
         return String(first).uppercased()
+    }
+
+    private var formattedBirthDate: String? {
+        guard let iso = model.birthDate else { return nil }
+        let pieces = iso.split(separator: "-")
+        guard pieces.count == 3,
+              let year = Int(pieces[0]),
+              let month = Int(pieces[1]),
+              let day = Int(pieces[2]) else { return nil }
+        var parts = DateComponents()
+        parts.year = year
+        parts.month = month
+        parts.day = day
+        guard let date = Calendar.current.date(from: parts) else { return nil }
+        return date.formatted(date: .long, time: .omitted)
+    }
+
+    private var birthDateRange: ClosedRange<Date> {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        let latest = calendar.date(byAdding: .day, value: -1, to: today) ?? today
+        let earliest = calendar.date(byAdding: .year, value: -120, to: today) ?? latest
+        return earliest...latest
+    }
+
+    private func entryField(
+        icon: String,
+        placeholder: String,
+        text: Binding<String>,
+        contentType: UITextContentType,
+        capitalization: TextInputAutocapitalization = .words
+    ) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .foregroundStyle(Theme.muted)
+                .frame(width: 20)
+            TextField(placeholder, text: text)
+                .textContentType(contentType)
+                .textInputAutocapitalization(capitalization)
+                .autocorrectionDisabled()
+        }
+        .padding(14)
+        .background(Theme.peach)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func statusLine(ok: Bool, text: String) -> some View {
+        HStack {
+            Image(systemName: ok ? "checkmark.circle.fill" : "info.circle")
+                .font(.caption2)
+                .foregroundStyle(ok ? Color.green : Theme.muted)
+            Text(text)
+                .font(.caption2)
+                .foregroundStyle(ok ? Color.green : Theme.muted)
+            Spacer()
+        }
     }
 
     private func flagEmoji(for countryCode: String) -> String {
@@ -602,7 +698,13 @@ struct AccountView: View {
     }
 
     private var canSubmit: Bool {
-        email.contains("@") && password.count >= 6
+        let accountReady = email.contains("@") && password.count >= 6
+        guard isSignUp else { return accountReady }
+        return accountReady
+            && Backend.normalizedPersonName(firstName) != nil
+            && Backend.normalizedPersonName(lastName) != nil
+            && Backend.normalizedUsername(username) != nil
+            && Backend.birthDateISO(birthDate) != nil
     }
 
     private func signIn() async {
@@ -623,10 +725,19 @@ struct AccountView: View {
         do {
             let ready = try await Backend.signUp(
                 email: email.trimmingCharacters(in: .whitespacesAndNewlines),
-                password: password
+                password: password,
+                username: username,
+                firstName: firstName,
+                lastName: lastName,
+                birthDate: birthDate
             )
             await model.refreshSession()
             password = ""
+            if ready {
+                firstName = ""
+                lastName = ""
+                username = ""
+            }
             if !ready && !model.isSignedIn {
                 message = "We sent a confirmation email. Sign in after you confirm it."
             }

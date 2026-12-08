@@ -212,6 +212,19 @@ create table if not exists public.profiles (
 create unique index if not exists profiles_username_lower
   on public.profiles (lower(username));
 
+alter table public.profiles
+  add column if not exists first_name text,
+  add column if not exists last_name text,
+  add column if not exists birth_date date;
+
+alter table public.profiles drop constraint if exists profile_first_name_length;
+alter table public.profiles add constraint profile_first_name_length
+  check (first_name is null or char_length(btrim(first_name)) between 1 and 40);
+
+alter table public.profiles drop constraint if exists profile_last_name_length;
+alter table public.profiles add constraint profile_last_name_length
+  check (last_name is null or char_length(btrim(last_name)) between 1 and 40);
+
 create table if not exists public.friendships (
   id uuid primary key default gen_random_uuid(),
   requester_id uuid not null references auth.users (id) on delete cascade,
@@ -249,6 +262,59 @@ create policy "profiles insert own" on public.profiles
 create policy "profiles update own" on public.profiles
   for update to authenticated
   using (auth.uid() = user_id) with check (auth.uid() = user_id);
+
+-- New accounts must send a username, first name, last name, and date of birth.
+-- The trigger copies that metadata into profiles, including when email confirmation
+-- means the app has no session yet.
+
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  handle text := lower(btrim(coalesce(new.raw_user_meta_data ->> 'username', '')));
+  given_name text := regexp_replace(btrim(coalesce(new.raw_user_meta_data ->> 'first_name', '')), '\s+', ' ', 'g');
+  family_name text := regexp_replace(btrim(coalesce(new.raw_user_meta_data ->> 'last_name', '')), '\s+', ' ', 'g');
+  born date;
+begin
+  begin
+    born := nullif(new.raw_user_meta_data ->> 'birth_date', '')::date;
+  exception
+    when others then
+      born := null;
+  end;
+
+  if handle !~ '^[a-z0-9_]{3,20}$' then
+    raise exception 'Use 3–20 letters, numbers, or underscores.';
+  end if;
+  if char_length(given_name) < 1 or char_length(given_name) > 40 then
+    raise exception 'Enter your first name.';
+  end if;
+  if char_length(family_name) < 1 or char_length(family_name) > 40 then
+    raise exception 'Enter your last name.';
+  end if;
+  if born is null or born >= current_date or born < (current_date - interval '120 years') then
+    raise exception 'Enter a valid date of birth.';
+  end if;
+
+  insert into public.profiles (user_id, username, first_name, last_name, birth_date)
+  values (new.id, handle, given_name, family_name, born);
+  return new;
+exception
+  when unique_violation then
+    raise exception 'That username is already taken.';
+end;
+$$;
+
+revoke all on function public.handle_new_user() from public;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row
+  execute function public.handle_new_user();
 
 drop policy if exists "friendships read own" on public.friendships;
 drop policy if exists "friendships request" on public.friendships;

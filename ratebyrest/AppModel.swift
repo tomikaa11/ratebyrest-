@@ -10,6 +10,9 @@ final class AppModel {
     var favorite: Favorite?
     var tier = TierProgress()
     var username: String?
+    var firstName: String?
+    var lastName: String?
+    var birthDate: String?
     var friends: [FriendLink] = []
     var friendsReady = true
     private var appliedFavoriteCountry = false
@@ -20,6 +23,13 @@ final class AppModel {
 
     var isSignedIn: Bool { userID != nil }
 
+    var profileName: String? {
+        let parts = [firstName, lastName]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
     func refreshSession() async {
         let session = await Backend.refreshSession()
         userID = session?.id
@@ -28,6 +38,9 @@ final class AppModel {
             favorite = nil
             tier = TierProgress()
             username = nil
+            firstName = nil
+            lastName = nil
+            birthDate = nil
             friends = []
             friendsReady = true
             return
@@ -56,6 +69,9 @@ final class AppModel {
     func refreshFriends() async {
         guard isSignedIn else {
             username = nil
+            firstName = nil
+            lastName = nil
+            birthDate = nil
             friends = []
             friendsReady = true
             return
@@ -63,6 +79,9 @@ final class AppModel {
         do {
             let snapshot = try await Backend.fetchFriends()
             username = snapshot.username
+            firstName = snapshot.firstName
+            lastName = snapshot.lastName
+            birthDate = snapshot.birthDate
             friends = snapshot.links
             friendsReady = true
         } catch let error as BackendError {
